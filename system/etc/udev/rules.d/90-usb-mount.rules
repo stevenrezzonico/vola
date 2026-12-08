@@ -1,0 +1,3 @@
+# USB automount without a daemon, a setuid binary or udisks. See /usr/local/sbin/usb-mount.
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", RUN+="/usr/local/sbin/usb-mount add %k"
+ACTION=="remove", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", RUN+="/usr/local/sbin/usb-mount remove %k"

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Battery watcher: warn at 15% while discharging, suspend at 5%.
+# One check every two minutes. It must not poll faster.
+#
+# usage: battery-watch [POWER-SUPPLY-DIR]
+bat=${1:-/sys/class/power_supply/BAT0}
+[ -r "$bat/capacity" ] || exit 0 # no battery: nothing to watch
+
+warned=
+while :; do
+	read -r capacity <"$bat/capacity"
+	read -r status <"$bat/status"
+	if [ "$status" != Discharging ]; then
+		warned=
+	elif [ "$capacity" -le 5 ]; then
+		doas zzz
+	elif [ "$capacity" -le 15 ] && [ -z "$warned" ]; then
+		notify-send -u critical "Battery low" "$capacity% remaining"
+		warned=1
+	fi
+	sleep 120
+done

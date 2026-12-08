@@ -1,0 +1,208 @@
+/* Template: edit in the repository, then run user.sh.
+ * The GTK applications (file manager, editor, calculator, displays) in the Vola
+ * palette, on top of GTK's own Adwaita: flat surfaces, one accent, the same corners as
+ * the launcher. Colours and shapes only; no theme package. */
+
+/* ---- surfaces ---- */
+.background {
+  background-color: #@surface@;
+  color: #@text@;
+}
+menubar,
+toolbar,
+.toolbar,
+.primary-toolbar,
+.inline-toolbar,
+statusbar,
+actionbar,
+notebook > header {
+  background-color: #@surface@;
+  background-image: none;
+  color: #@text@;
+  border-color: #@border@;
+  box-shadow: none;
+}
+.view,
+iconview,
+treeview.view,
+textview text,
+list {
+  background-color: #@term_bg@;
+  color: #@text@;
+}
+.sidebar,
+.sidebar .view,
+.sidebar list,
+placessidebar list {
+  background-color: #@surface@;
+}
+separator,
+paned > separator {
+  background-color: #@border@;
+  background-image: none;
+}
+treeview.view.separator {
+  color: #@border@; /* the line in the file manager's side pane */
+}
+frame > border,
+.frame {
+  border-color: #@border@;
+}
+*:disabled {
+  color: #@muted@;
+}
+
+/* ---- the accent: selections, focus, checked things ---- */
+.view:selected,
+iconview:selected,
+treeview.view:selected,
+row:selected,
+text selection,
+entry selection,
+menuitem:hover,
+menubar > menuitem:hover,
+modelbutton:hover {
+  background-color: #@accent@;
+  color: #@on_accent@;
+}
+check:checked,
+radio:checked,
+switch:checked,
+progressbar progress,
+scale highlight {
+  background-color: #@accent@;
+  background-image: none;
+  border-color: #@accent@;
+  color: #@on_accent@;
+}
+notebook > header tab:checked {
+  box-shadow: inset 0 -2px #@accent@;
+}
+
+/* ---- controls ---- */
+button {
+  background-color: #@surface@;
+  background-image: none;
+  color: #@text@;
+  border: 1px solid #@border@;
+  border-radius: @radius@px;
+  box-shadow: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+}
+button:hover,
+button:active,
+button:checked {
+  background-color: #@border@;
+}
+button.suggested-action {
+  background-color: #@accent@;
+  border-color: #@accent@;
+  color: #@on_accent@;
+}
+toolbar button,
+.toolbar button,
+menubar button {
+  background-color: transparent;
+  border-color: transparent;
+}
+toolbar button:hover,
+.toolbar button:hover {
+  background-color: #@border@;
+}
+entry {
+  background-color: #@term_bg@;
+  background-image: none;
+  color: #@text@;
+  border: 1px solid #@border@;
+  border-radius: @radius@px;
+  box-shadow: none;
+}
+entry:focus {
+  border-color: #@accent@;
+}
+spinbutton button {
+  border: none;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+/* ---- menus, tooltips, scroll bars ---- */
+menu,
+.menu,
+popover.background {
+  background-color: #@surface@;
+  color: #@text@;
+  border: 1px solid #@border@;
+  border-radius: @radius@px;
+  padding: 4px;
+}
+menu menuitem {
+  border-radius: 4px;
+  padding: 5px 10px;
+}
+tooltip,
+tooltip.background {
+  background-color: #@surface@;
+  color: #@text@;
+  border: 1px solid #@border@;
+  border-radius: @radius@px;
+}
+tooltip label {
+  color: #@text@;
+  text-shadow: none;
+}
+scrollbar {
+  background-color: transparent;
+  border: none;
+}
+scrollbar slider {
+  background-color: #@muted@;
+  border-radius: 99px;
+  min-width: 6px;
+  min-height: 6px;
+}
+
+/* ---- header bars ----
+ * Some GTK applications draw their own title bar (a "header bar": wdisplays is one), so
+ * the compositor's title bar does not apply to them. This gives theirs the same look: flat, the
+ * same colours, three round buttons at the left. */
+
+headerbar,
+.titlebar {
+  min-height: 28px;
+  padding: 0 @pad@px;
+  background: #@surface@;
+  color: #@text@;
+  border: none;
+  border-bottom: 1px solid #@border@;
+  box-shadow: none;
+}
+headerbar:backdrop,
+.titlebar:backdrop {
+  background: #@surface@;
+  color: #@muted@;
+}
+headerbar .title {
+  font-weight: normal;
+}
+
+/* 12 px circles at a 20 px pitch, as on the compositor's title bars. */
+headerbar button.titlebutton {
+  min-width: 12px;
+  min-height: 12px;
+  padding: 0;
+  margin: 0 4px;
+  border: none;
+  border-radius: 6px;
+  box-shadow: none;
+  background-image: none;
+}
+headerbar button.titlebutton image {
+  opacity: 0; /* the glyph; the colour says which button it is */
+  margin: -2px;
+}
+headerbar button.titlebutton.close { background-color: #@critical@; }
+headerbar button.titlebutton.minimize { background-color: #@warn@; }
+headerbar button.titlebutton.maximize { background-color: #@ok@; }
+headerbar button.titlebutton:backdrop { background-color: #@border@; }

@@ -1,0 +1,22 @@
+# Template: edit in the repository, then run user.sh.
+set font "@font_mono@ @font_mono_size@"
+set default-bg "#@bg@"
+set default-fg "#@text@"
+set statusbar-bg "#@surface@"
+set statusbar-fg "#@text@"
+set inputbar-bg "#@surface@"
+set inputbar-fg "#@text@"
+set notification-bg "#@surface@"
+set notification-fg "#@text@"
+set notification-error-bg "#@surface@"
+set notification-error-fg "#@critical@"
+set notification-warning-bg "#@surface@"
+set notification-warning-fg "#@warn@"
+set highlight-color "#@warn@"
+set highlight-active-color "#@accent@"
+set completion-bg "#@surface@"
+set completion-fg "#@text@"
+set completion-highlight-bg "#@accent@"
+set completion-highlight-fg "#@on_accent@"
+set selection-clipboard clipboard
+set window-title-basename true

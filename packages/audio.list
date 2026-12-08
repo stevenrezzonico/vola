@@ -1,0 +1,7 @@
+# Audio: started from the session's autostart, volume through wpctl
+pipewire
+wireplumber
+pipewire-pulse
+pipewire-spa-bluez
+alsa-ucm-conf
+sof-firmware

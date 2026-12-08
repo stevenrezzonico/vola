@@ -1,0 +1,11 @@
+# The package's entry under a plain name; "foot" still finds it in the launcher.
+[Desktop Entry]
+Type=Application
+Name=Terminal
+GenericName=Terminal
+Comment=A wayland native terminal emulator
+Exec=foot
+Icon=foot
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=foot;shell;prompt;command;commandline;

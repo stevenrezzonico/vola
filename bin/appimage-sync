@@ -1,0 +1,30 @@
+#!/bin/sh
+# AppImage launcher: every *.AppImage file in ~/Applications gets an entry in the launcher
+# and in the right-click application list; the entry goes when the file goes.
+# Runs each time the launcher or that list opens (bin/launcher, bin/app-menu): no watcher.
+#
+# AppImages are built for glibc and Alpine uses musl. gcompat lets simple ones run; many
+# others will not start. They run with the user's full rights, like any downloaded program.
+set -eu
+apps=$HOME/Applications
+out=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+mkdir -p "$apps" "$out"
+
+for d in "$out"/appimage-*.desktop; do
+	[ -f "$d" ] || continue
+	[ -f "$(sed -n 's/^X-AppImage=//p' "$d")" ] || rm "$d"
+done
+for f in "$apps"/*.AppImage "$apps"/*.appimage; do
+	[ -f "$f" ] || continue
+	n=${f##*/}
+	# Other characters could not be written safely into the entry's Exec line: rename the file.
+	case $n in *[!A-Za-z0-9\ ._+-]*) continue ;; esac
+	d=$out/appimage-$(echo "$n" | tr ' ' '_').desktop
+	[ ! -f "$d" ] || [ ! -x "$f" ] || continue
+	chmod +x "$f"
+	name=${n%.*}
+	name=${name%[-_.]x86_64}
+	# shortcut: one generic icon; the AppImage's own icon needs unpacking it, add when wanted.
+	printf '[Desktop Entry]\nType=Application\nName=%s\nExec="%s"\nIcon=application-x-executable\nX-AppImage=%s\n' \
+		"$name" "$f" "$f" >"$d"
+done

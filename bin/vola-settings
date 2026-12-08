@@ -1,0 +1,153 @@
+#!/bin/sh
+# Settings: a fuzzel menu, like the Wi-Fi and Bluetooth menus. Runs only while it is open.
+# Started from the launcher ("Settings") or the right-click menu.
+#
+# Each setting is one small file in ~/.config/vola that holds the non-default value,
+# or does not exist. theme/palette.sh reads the files; "theme-toggle apply" renders the
+# configuration again and puts it into effect. To add a setting: a row in the main menu,
+# a case below, and its file in palette.sh.
+set -u
+conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola
+tab=$(printf '\t')
+get() { cat "$conf/$1" 2>/dev/null || echo "$2"; } # get FILE DEFAULT
+# pick PROMPT: lines are "label<TAB>action"; shows the labels, prints the chosen action.
+pick() {
+	items=$(cat)
+	printf '%s\n' "$items" | fuzzel --dmenu --with-nth=1 --accept-nth=2 --prompt "$1  " \
+		--lines "$(printf '%s\n' "$items" | wc -l)"
+}
+# choose PROMPT FILE DEFAULT: a list of "label<TAB>value" on standard input; the current
+# value is marked. Stores the chosen value; fails when nothing was chosen.
+choose() {
+	now=$(get "$2" "$3")
+	new=$(awk -F"$tab" -v now="$now" '{ print $1 ($2 == now ? "  ●" : "") "\t" $2 }' | pick "$1") || return 1
+	[ -n "$new" ] || return 1
+	mkdir -p "$conf"
+	if [ "$new" = "$3" ]; then rm -f "$conf/$2"; else echo "$new" >"$conf/$2"; fi
+}
+# flip FILE VALUE: an on/off setting; the file holds VALUE or does not exist.
+flip() {
+	mkdir -p "$conf"
+	if [ -f "$conf/$1" ]; then rm "$conf/$1"; else echo "$2" >"$conf/$1"; fi
+}
+# label FILE DEFAULT: the name shown for a setting's value, from "label<TAB>value" lines.
+label() { awk -F"$tab" -v now="$(get "$1" "$2")" '$2 == now { print $1; found = 1 } END { if (!found) print now }'; }
+
+accents="Blue${tab}blue
+Purple${tab}purple
+Pink${tab}pink
+Orange${tab}orange
+Green${tab}green
+Graphite${tab}graphite"
+fonts="Inter${tab}inter
+Nimbus Sans (like Helvetica)${tab}nimbus"
+sizes="Small${tab}small
+Normal${tab}normal
+Large${tab}large"
+dates="Day/month/year${tab}dmy
+Month/day/year${tab}mdy
+Year-month-day${tab}iso"
+speeds="Slowest${tab}-1
+Slow${tab}-0.5
+Normal${tab}0
+Fast${tab}0.5
+Fastest${tab}1"
+offs="30 seconds after the lock${tab}30
+5 minutes after the lock${tab}300
+15 minutes after the lock${tab}900
+Never${tab}never"
+layouts="As installed${tab}default
+us  English (US)${tab}us
+gb  English (UK)${tab}gb
+de  German${tab}de
+ch  Swiss${tab}ch
+fr  French${tab}fr
+it  Italian${tab}it
+es  Spanish${tab}es
+pt  Portuguese${tab}pt
+nl  Dutch${tab}nl
+se  Swedish${tab}se
+no  Norwegian${tab}no
+dk  Danish${tab}dk
+fi  Finnish${tab}fi
+pl  Polish${tab}pl"
+
+case $(get mode light) in dark) mode=Dark ;; *) mode=Light ;; esac
+case $(get bar bottom) in top) bar=Top ;; *) bar=Bottom ;; esac
+lock=$(get lock 300)
+case $lock in '' | *[!0-9]*) lock=300 ;; esac
+on() { if [ -f "$conf/$1" ]; then echo "$2"; else echo "$3"; fi; } # on FILE IF-SET IF-NOT
+wallpaper=$(get wallpaper "")
+[ -f "$wallpaper" ] && background=${wallpaper##*/} || background="Plain colour"
+
+action=$(pick Settings <<EOF
+Appearance: $mode	mode
+Accent colour: $(echo "$accents" | label accent blue)	accent
+Background: $background	wallpaper
+Font: $(echo "$fonts" | label font inter)	font
+Text size: $(echo "$sizes" | label size normal)	size
+Bar: $bar	bar
+Clock: $(on clock "12 hours" "24 hours")	clock
+Date: $(echo "$dates" | label date dmy)	date
+Lock after: $((lock / 60)) min	lock
+Screen off: $(echo "$offs" | label screenoff 30)	screenoff
+Notifications: $(on dnd "Do not disturb" "On")	dnd
+Mouse speed: $(echo "$speeds" | label pointer 0)	pointer
+Touchpad tap to click: $(on tap Off On)	tap
+Touchpad natural scrolling: $(on natural Off On)	natural
+Keyboard layout: $(echo "$layouts" | label layout default)	layout
+Sound	sound
+Displays	displays
+Wi-Fi	wifi
+Bluetooth	bluetooth
+EOF
+) || exit 0
+
+case $action in
+mode) exec theme-toggle ;;
+bar) exec theme-toggle bar ;;
+accent) echo "$accents" | choose "Accent colour" accent blue || exit 0 ;;
+font) echo "$fonts" | choose Font font inter || exit 0 ;;
+size) echo "$sizes" | choose "Text size" size normal || exit 0 ;;
+date) echo "$dates" | choose Date date dmy || exit 0 ;;
+pointer) echo "$speeds" | choose "Mouse speed" pointer 0 || exit 0 ;;
+layout) echo "$layouts" | choose "Keyboard layout" layout default || exit 0 ;;
+clock) flip clock 12 ;;
+dnd) flip dnd on ;;
+tap) flip tap no ;;
+natural) flip natural no ;;
+wallpaper)
+	# Pictures in ~/Pictures. The bar reads the chosen path from the file itself.
+	new=$({
+		printf 'Plain colour\tnone\n'
+		find "$HOME/Pictures" -maxdepth 2 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \) 2>/dev/null |
+			sort | awk -v tab="$tab" -v now="$wallpaper" '{ n = $0; sub(/.*\//, "", n); print n ($0 == now ? "  ●" : "") tab $0 }'
+	} | pick Background) || exit 0
+	[ -n "$new" ] || exit 0
+	mkdir -p "$conf"
+	if [ "$new" = none ]; then rm -f "$conf/wallpaper"; else printf '%s\n' "$new" >"$conf/wallpaper"; fi
+	;;
+lock)
+	choose "Lock after" lock 300 <<EOF || exit 0
+1 minute	60
+2 minutes	120
+5 minutes	300
+10 minutes	600
+30 minutes	1800
+1 hour	3600
+EOF
+	;;
+screenoff) echo "$offs" | choose "Screen off" screenoff 30 || exit 0 ;;
+sound) exec sound-menu ;;
+displays) exec wdisplays ;;
+wifi) exec wifi-menu ;;
+bluetooth) exec bt-menu ;;
+esac
+
+case $action in
+lock | screenoff)
+	pkill -x swayidle
+	idle-lock >/dev/null 2>&1 &
+	;;
+*) exec theme-toggle apply ;;
+esac

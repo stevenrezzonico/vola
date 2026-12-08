@@ -1,0 +1,5 @@
+#!/bin/sh
+# Lock before suspend. SIGUSR1 puts swayidle into its idle state at once, which
+# runs its lock command; the sleep gives swaylock time to cover the screen.
+pkill -USR1 -x swayidle
+sleep 1

@@ -1,0 +1,2 @@
+# Graphics: no Vulkan drivers. The VA-API driver is in the hw-*.list.
+mesa-dri-gallium

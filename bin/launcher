@@ -1,0 +1,5 @@
+#!/bin/sh
+# The launcher: fuzzel, after a look for new AppImages (bin/appimage-sync).
+# Arguments go to fuzzel.
+appimage-sync 2>/dev/null || true
+exec fuzzel "$@"

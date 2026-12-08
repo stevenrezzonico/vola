@@ -1,0 +1,110 @@
+# The palette and fonts: the single source of truth for every themed config.
+# Sourced by theme/render.sh. Colours are RRGGBB without '#'; templates add what each tool needs.
+
+bg=1C1C1E        # desktop background, terminal background
+surface=2C2C2E   # bar, launcher, notifications, title bars
+border=3A3A3C    # borders, inactive elements, separators
+text=F5F5F7      # primary text
+muted=98989D     # secondary text, inactive titles
+accent=0A84FF    # selection, focus, active indicators: the only accent
+ok=32D74B        # status only
+warn=FFD60A
+critical=FF453A
+
+on_accent=FFFFFF  # text on the accent colour (selected rows)
+gtk_dark=1        # GTK applications: 1 dark, 0 light
+icon_theme=WhiteSur-dark  # WhiteSur with small icons drawn for a dark, or light, background
+term_bg=$bg       # terminal background: the desktop colour when dark, white when light
+
+# Settings (bin/vola-settings, bin/theme-toggle) write these files and run user.sh again.
+_conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola
+bar_location=bottom  # or top
+[ "$(cat "$_conf/bar" 2>/dev/null)" != top ] || bar_location=top
+pointer_speed=0   # -1 slowest to 1 fastest
+case $(cat "$_conf/pointer" 2>/dev/null) in -1) pointer_speed=-1 ;; -0.5) pointer_speed=-0.5 ;; 0.5) pointer_speed=0.5 ;; 1) pointer_speed=1 ;; esac
+if [ "$(cat "$_conf/mode" 2>/dev/null)" != dark ]; then
+	bg=E5E5EA
+	surface=F5F5F7
+	border=D1D1D6
+	text=1C1C1E
+	muted=6E6E73
+	accent=007AFF
+	ok=34C759
+	warn=FF9F0A
+	critical=FF3B30
+	gtk_dark=0
+	term_bg=FFFFFF
+	icon_theme=WhiteSur-light
+fi
+# "Accent colour": a dark and a light value per name; blue is set above. Orange and green
+# are too bright for white text, so selected rows get dark text on them.
+_dark=$gtk_dark
+_accent() { if [ "$_dark" = 1 ]; then accent=$1; else accent=$2; fi; on_accent=${3:-FFFFFF}; }
+case $(cat "$_conf/accent" 2>/dev/null) in
+purple) _accent BF5AF2 AF52DE ;;
+pink) _accent FF375F FF2D55 ;;
+orange) _accent FF9F0A FF9500 1C1C1E ;;
+green) _accent 30D158 34C759 1C1C1E ;;
+graphite) _accent 8E8E93 6E6E73 ;;
+esac
+
+font_ui=Inter
+# "Font": Nimbus Sans is a free Helvetica look-alike (font-urw-base35).
+[ "$(cat "$_conf/font" 2>/dev/null)" != nimbus ] || font_ui="Nimbus Sans"
+font_ui_size=11
+font_mono="DejaVu Sans Mono"
+font_mono_size=11
+# "Text size": bar, menus, GTK applications and the terminal together.
+case $(cat "$_conf/size" 2>/dev/null) in
+small) font_ui_size=10 font_mono_size=10 ;;
+large) font_ui_size=13 font_mono_size=13 ;;
+esac
+
+# "Clock" and "Date": strftime formats for the bar.
+clock_time=%H:%M
+[ "$(cat "$_conf/clock" 2>/dev/null)" != 12 ] || clock_time="%I:%M %p"
+case $(cat "$_conf/date" 2>/dev/null) in
+mdy) clock_date=%m/%d/%Y ;;
+iso) clock_date=%Y-%m-%d ;;
+*) clock_date=%d/%m/%Y ;;
+esac
+
+# Touchpad: both on unless the setting's file says "no".
+touchpad_tap=yes
+[ "$(cat "$_conf/tap" 2>/dev/null)" != no ] || touchpad_tap=no
+touchpad_natural=yes
+[ "$(cat "$_conf/natural" 2>/dev/null)" != no ] || touchpad_natural=no
+
+# "Do not disturb": mako keeps notifications out of sight, except critical ones.
+mako_hide=0
+[ ! -f "$_conf/dnd" ] || mako_hide=1
+font_icons="Symbols Nerd Font"   # bar icons only
+
+radius=8   # corner radius: title bars, launcher, notifications
+pad=8      # padding step
+
+# mix A B PERCENT: colour PERCENT of the way from A to B.
+mix() {
+	_g1=${1#??} _g2=${2#??}
+	printf '%02X%02X%02X' \
+		$(((0x${1%????} * (100 - $3) + 0x${2%????} * $3) / 100)) \
+		$(((0x${_g1%??} * (100 - $3) + 0x${_g2%??} * $3) / 100)) \
+		$(((0x${1#????} * (100 - $3) + 0x${2#????} * $3) / 100))
+}
+
+# Terminal colours the palette has no token for, derived so nothing is picked by hand.
+dim=$(mix $border $muted 50)
+magenta=$(mix $accent $critical 50)
+cyan=$(mix $accent $ok 50)
+br_red=$(mix $critical $text 30)
+br_green=$(mix $ok $text 30)
+br_yellow=$(mix $warn $text 30)
+br_blue=$(mix $accent $text 30)
+br_magenta=$(mix $magenta $text 30)
+br_cyan=$(mix $cyan $text 30)
+
+# Every name a template may use as @name@.
+tokens="bg surface border text muted accent ok warn critical on_accent gtk_dark term_bg bar_location pointer_speed
+	font_ui font_ui_size font_mono font_mono_size font_icons icon_theme radius pad
+	clock_time clock_date touchpad_tap touchpad_natural mako_hide
+	dim magenta cyan br_red br_green br_yellow br_blue br_magenta br_cyan"

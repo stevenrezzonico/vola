@@ -1,0 +1,37 @@
+# Compositor and bar (resident)
+# vola-wm (src/) is compiled against these three, and uses seatd (base.list)
+wlroots0.20
+libxkbcommon
+libinput-libs
+swayidle
+# vola-bar (src/) is compiled against these; foot, GTK and Firefox need them too
+fcft
+pixman
+wayland-libs-client
+libpng
+libjpeg-turbo
+
+# On demand
+# vola-apps (src/) is compiled against these two; GTK and fuzzel need them too
+librsvg
+pango
+fuzzel
+foot
+mako
+grim
+slurp
+wl-clipboard
+brightnessctl
+libnotify
+lf
+wlopm
+
+# Lock: the shadow build is setgid shadow and needs no PAM stack
+swaylock-shadow
+
+# Screen sharing, D-Bus activated
+xdg-desktop-portal
+xdg-desktop-portal-wlr
+
+# Browser. No Widevine, no DRM workaround.
+firefox

@@ -1,0 +1,31 @@
+# Everyday applications. Each runs only while it is open. Mousepad and wdisplays (like
+# Firefox) start the desktop portal over D-Bus, and the portal stays: see docs/DECISIONS.md.
+# Chosen by the owner on 4 December 2026.
+imv                 # image viewer
+mpv                 # video and audio player
+mpv-mpris           # lets the media keys reach mpv
+pcmanfm             # graphical file manager
+galculator          # calculator
+mousepad            # text editor (graphical)
+micro               # text editor (terminal)
+htop                # process monitor
+7zip
+unzip
+playerctl           # media keys
+wlr-randr           # external monitors, command line
+wdisplays           # external monitors, graphical
+
+# AppImages (bin/appimage-sync): gcompat lets programs built for glibc start on musl,
+# fuse is what an AppImage mounts itself with. No process. gcompat was on the never
+# list; the owner allowed it for this on 4 December 2026.
+gcompat
+fuse
+
+# Icons for the GTK applications above (folders, toolbar buttons). Without it they show
+# blank placeholders. A data package: no tool, no process.
+adwaita-icon-theme
+# The icons of the launcher and the file manager are WhiteSur, which is not an Alpine
+# package: install.sh installs them (icons/whitesur.sh); see docs/DECISIONS.md.
+# The index of the icon directory the applications install their own icons into. Without
+# it the launcher finds none of them (foot, mpv, htop and others). 54 KiB.
+hicolor-icon-theme

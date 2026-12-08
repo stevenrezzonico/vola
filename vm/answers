@@ -1,0 +1,30 @@
+# setup-alpine answer file for the test VM: a plain "sys" install.
+# Nothing here belongs to install.sh. User, keymap and time zone are VM placeholders.
+# @SSHKEY@ is replaced with the VM-only public key by install.py.
+
+KEYMAPOPTS="us us"
+HOSTNAMEOPTS=vola
+DEVDOPTS=mdev
+
+INTERFACESOPTS="auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+"
+
+TIMEZONEOPTS=UTC
+PROXYOPTS=none
+APKREPOSOPTS="-c -1"
+
+USEROPTS="-a -u -g audio,input,video,netdev tester"
+USERSSHKEY="@SSHKEY@"
+
+SSHDOPTS=openssh
+ROOTSSHKEY="@SSHKEY@"
+
+NTPOPTS=busybox
+# linux-lts, as on a laptop installed from the standard ISO (the virt ISO defaults to linux-virt)
+DISKOPTS="-m sys -k lts /dev/vda"
+LBUOPTS=none
+APKCACHEOPTS=none

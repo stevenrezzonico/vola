@@ -1,0 +1,12 @@
+# Installed by Vola install.sh.
+# One zstd-compressed swap device sized at half of RAM, computed at each boot.
+
+load_on_start=yes
+unload_on_stop=yes
+num_devices=1
+
+type0=swap
+flag0=
+size0=$(LC_ALL=C free -m | awk '/^Mem:/{print int($2/2)}')
+algo0=zstd
+labl0=zram_swap

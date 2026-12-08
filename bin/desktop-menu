@@ -1,0 +1,27 @@
+#!/bin/sh
+# The menu of a right click on the desktop (vola-wm starts it: "menu" in wm.conf).
+# It opens at the pointer, towards the middle of the screen so that it always fits.
+# VOLA_POINTER is "x y width height": the pointer in the part of its screen the bar leaves free, and that part's size.
+at=
+# shellcheck disable=SC2086 # four words
+set -- ${VOLA_POINTER:-}
+if [ $# -eq 4 ]; then
+	if [ "$1" -gt $(($3 / 2)) ]; then h=right x=$(($3 - $1)); else h=left x=$1; fi
+	if [ "$2" -gt $(($4 / 2)) ]; then v=bottom y=$(($4 - $2)); else v=top y=$2; fi
+	at="--anchor=$v-$h --x-margin=$x --y-margin=$y"
+fi
+choice=$(printf '%s\n' Applications Web Files Terminal Settings Lock Suspend "Log out" Restart "Power off" |
+	fuzzel --dmenu --lines 10 --width 18 $at) || exit 0
+case $choice in
+Applications) exec launcher ;;
+Web) exec firefox ;;
+Files) exec pcmanfm ;;
+Terminal) exec foot ;;
+Settings) exec vola-settings ;;
+# The same command as Super+L in wm.conf.
+Lock) swaylock -f && wlopm --off \* && sleep 1 && wlopm --on \* ;;
+Suspend) exec doas zzz ;;
+"Log out") exec pkill -x vola-wm ;;
+Restart) exec doas reboot ;;
+"Power off") exec doas poweroff ;;
+esac

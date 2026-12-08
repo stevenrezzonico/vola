@@ -1,0 +1,13 @@
+# The package's entry under a plain name; "pcmanfm" still finds it in the launcher.
+[Desktop Entry]
+Type=Application
+Name=Files
+GenericName=File Manager
+Comment=Browse the file system and manage the files
+Exec=pcmanfm %U
+Icon=system-file-manager
+Terminal=false
+StartupNotify=true
+Categories=System;FileTools;FileManager;Utility;Core;GTK;
+Keywords=pcmanfm;folder;
+MimeType=inode/directory;

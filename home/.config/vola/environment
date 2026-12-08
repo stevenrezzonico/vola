@@ -1,0 +1,8 @@
+# Read by .profile before the compositor starts.
+# The screen-sharing portal offers its wlroots backend only to a desktop of this name.
+XDG_CURRENT_DESKTOP=wlroots
+XKB_DEFAULT_LAYOUT=@kb_layout@
+# No screen reader is installed, so GTK must not start the accessibility bus: it would
+# leave three processes behind after the first GTK application. See docs/DECISIONS.md.
+NO_AT_BRIDGE=1
+GTK_A11Y=none

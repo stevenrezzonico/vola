@@ -1,0 +1,6 @@
+# Inter for UI, DejaVu Sans Mono for the terminal, Nerd symbols for bar icons
+font-inter
+font-urw-base35     # Nimbus Sans, the "Font" choice in Settings; 35 fonts, no process
+font-dejavu
+font-nerd-fonts-symbols
+font-noto-emoji

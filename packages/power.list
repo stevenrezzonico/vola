@@ -1,0 +1,5 @@
+# Power: tlp service only, never tlp-pd
+tlp
+acpid
+zzz
+zram-init

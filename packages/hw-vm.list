@@ -1,0 +1,7 @@
+# Hardware list for the QEMU test VM (hardware=vm in config.sh).
+# virtio devices need no firmware, no microcode and no VA-API driver.
+#
+# For a real laptop, copy this file to hw-<name>.list, set hardware=<name>, and list:
+#   intel-media-driver or mesa-va-gallium, by GPU
+#   intel-ucode or amd-ucode
+#   only the linux-firmware-<vendor> packages that 'dmesg | grep -i firmware' asks for

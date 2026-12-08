@@ -1,0 +1,6 @@
+# Base: device manager, seat, runtime directory, session bus, privilege
+eudev
+seatd
+mkrundir
+dbus
+doas

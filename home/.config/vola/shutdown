@@ -1,0 +1,6 @@
+# Run by vola-wm when the session ends (.profile names this file). Stop what autostart started and what does
+# not exit with the compositor; otherwise each login leaves another copy behind.
+pkill -x wireplumber
+pkill -x pipewire-pulse
+pkill -x pipewire
+pkill -f '/battery-watch '

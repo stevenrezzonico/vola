@@ -1,0 +1,156 @@
+#!/bin/sh
+# Self-checks that need no Alpine system: sh test.sh
+set -eu
+cd "$(dirname "$0")"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+
+for f in install.sh user.sh config.sh theme/*.sh icons/*.sh bin/* vm/*.sh home/.profile system/etc/zzz.d/suspend/*; do
+	sh -n "$f" || fail "syntax: $f"
+done
+
+. theme/palette.sh
+[ "$(mix 000000 FFFFFF 50)" = 7F7F7F ] || fail "mix midpoint"
+[ "$(mix 0A84FF FF453A 0)" = 0A84FF ] || fail "mix 0%"
+[ "$(mix 0A84FF FF453A 100)" = FF453A ] || fail "mix 100%"
+
+sh theme/render.sh "$t/out"
+! grep -rq '@[a-z][a-z0-9_]*@' "$t/out" || fail "render left a token"
+grep -q "^bg $bg\$" "$t/out/.config/vola/bar.conf" || fail "render did not apply bg"
+grep -q "^close $critical\$" "$t/out/.config/vola/wm.conf" || fail "title bar: close button colour"
+grep -q "^bind W-l swaylock -f " "$t/out/.config/vola/wm.conf" || fail "the lock key"
+grep -q "^Inherits=WhiteSur-light," "$t/out/.local/share/icons/Vola/index.theme" || fail "icon theme: light is the default"
+mkdir -p "$t/dark/.config/vola" && echo dark >"$t/dark/.config/vola/mode"
+HOME=$t/dark XDG_CONFIG_HOME='' sh theme/render.sh "$t/darkout"
+grep -q "^bg 1C1C1E$" "$t/darkout/.config/vola/bar.conf" || fail "dark mode did not apply"
+
+# Light mode: the mode file switches the palette.
+mkdir -p "$t/home/.config/vola"
+echo light >"$t/home/.config/vola/mode"
+HOME=$t/home XDG_CONFIG_HOME='' sh theme/render.sh "$t/light"
+grep -q "^bg E5E5EA\$" "$t/light/.config/vola/bar.conf" || fail "light mode did not apply"
+grep -q "prefer-dark-theme=0" "$t/light/.config/gtk-3.0/settings.ini" || fail "light mode: GTK"
+grep -q "^location bottom$" "$t/light/.config/vola/bar.conf" || fail "bar should default to the bottom"
+echo 9 >"$t/home/.config/vola/pointer" # not a speed the menu offers
+HOME=$t/home XDG_CONFIG_HOME='' sh theme/render.sh "$t/bad"
+grep -q "^pointer_speed 0\$" "$t/bad/.config/vola/wm.conf" || fail "pointer speed: unknown value should give 0"
+echo -0.5 >"$t/home/.config/vola/pointer"
+HOME=$t/home XDG_CONFIG_HOME='' sh theme/render.sh "$t/slow"
+grep -q "^pointer_speed -0.5\$" "$t/slow/.config/vola/wm.conf" || fail "pointer speed: -0.5"
+
+# The other settings: each file changes its line (light mode is still on here).
+c=$t/home/.config/vola
+echo orange >"$c/accent"
+echo large >"$c/size"
+echo 12 >"$c/clock"
+echo iso >"$c/date"
+echo no >"$c/tap"
+echo on >"$c/dnd"
+echo de >"$c/layout"
+echo nimbus >"$c/font"
+HOME=$t/home XDG_CONFIG_HOME='' sh theme/render.sh "$t/set"
+s=$t/set/.config
+grep -q "^accent FF9500\$" "$s/vola/bar.conf" || fail "accent: orange, light"
+grep -q "^selection-text=1C1C1Eff\$" "$s/fuzzel/fuzzel.ini" || fail "accent: dark text on orange"
+grep -q "^font_size 13\$" "$s/vola/bar.conf" || fail "text size: large"
+grep -q "^font Nimbus Sans\$" "$s/vola/bar.conf" || fail "font: Nimbus Sans"
+grep -q "^time %I:%M %p\$" "$s/vola/bar.conf" || fail "clock: 12 hours"
+grep -q "^date %Y-%m-%d\$" "$s/vola/bar.conf" || fail "date: iso"
+grep -q "^tap no\$" "$s/vola/wm.conf" || fail "touchpad: tap off"
+grep -q "^natural yes\$" "$s/vola/wm.conf" || fail "touchpad: natural scrolling stays on"
+grep -q "^invisible=1\$" "$s/mako/config" || fail "do not disturb"
+grep -q "^XKB_DEFAULT_LAYOUT=de\$" "$s/vola/environment" || fail "keyboard layout: de"
+echo 'us;reboot' >"$c/layout" # not a layout name
+HOME=$t/home XDG_CONFIG_HOME='' sh theme/render.sh "$t/set2"
+grep -q "^XKB_DEFAULT_LAYOUT=$(. ./config.sh; echo "$kb_layout")\$" "$t/set2/.config/vola/environment" || fail "keyboard layout: a bad value should give config.sh's"
+
+# battery-watch against a fake battery, with notify-send and doas stubbed.
+mkdir "$t/bat" "$t/stub"
+for c in notify-send doas; do
+	printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n' "$c" "$t" >"$t/stub/$c"
+	chmod +x "$t/stub/$c"
+done
+watch() { # watch CAPACITY STATUS: run one check, print what it called
+	echo "$1" >"$t/bat/capacity"
+	echo "$2" >"$t/bat/status"
+	: >"$t/calls"
+	# Output to /dev/null: the watcher's "sleep 120" outlives the kill and would
+	# otherwise hold the caller's pipe open.
+	PATH="$t/stub:$PATH" sh bin/battery-watch "$t/bat" >/dev/null 2>&1 &
+	pid=$!
+	sleep 1
+	kill "$pid"
+	cat "$t/calls"
+}
+[ -z "$(watch 50 Discharging)" ] || fail "battery 50% should be silent"
+watch 15 Discharging | grep -q '^notify-send .*15%' || fail "battery 15% should warn"
+[ -z "$(watch 10 Charging)" ] || fail "charging should be silent"
+[ "$(watch 5 Discharging)" = "doas zzz" ] || fail "battery 5% should suspend"
+
+# app-menu: hidden entries are left out, terminal programs get a terminal,
+# and a file in the first directory replaces the same name in the second.
+mkdir "$t/apps1" "$t/apps2"
+printf '[Desktop Entry]\nType=Application\nName=Web & Mail\nExec=web %%U\n' >"$t/apps2/web.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Top\nExec=htop\nTerminal=true\n' >"$t/apps2/top.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Junk\nExec=junk\n' >"$t/apps2/junk.desktop"
+printf '[Desktop Entry]\nHidden=true\n' >"$t/apps1/junk.desktop"
+want='<openbox_pipe_menu>
+<item label="Top"><action name="Execute" command="foot htop" /></item>
+<item label="Web &amp; Mail"><action name="Execute" command="web" /></item>
+</openbox_pipe_menu>'
+[ "$(sh bin/app-menu "$t/apps1" "$t/apps2")" = "$want" ] || fail "app-menu output"
+# --list, for the application grid: name, command, icon name.
+printf 'Icon=globe\n' >>"$t/apps2/web.desktop"
+[ "$(sh bin/app-menu --list "$t/apps1" "$t/apps2")" = "$(printf 'Top\tfoot htop\t\nWeb & Mail\tweb\tglobe')" ] || fail "app-menu --list"
+grep -q "^launcher vola-apps\$" "$t/out/.config/vola/bar.conf" || fail "the launcher button should open the grid"
+
+# appimage-sync: an entry per AppImage, made executable; gone when the file is gone;
+# a name with a character the entry could not hold is skipped.
+mkdir -p "$t/ai/Applications"
+echo '#!/bin/sh' >"$t/ai/Applications/My App-1.2-x86_64.AppImage" # a script: Windows file systems call only those executable
+: >"$t/ai/Applications/bad\$name.AppImage"
+HOME=$t/ai XDG_DATA_HOME='' sh bin/appimage-sync
+e="$t/ai/.local/share/applications/appimage-My_App-1.2-x86_64.AppImage.desktop"
+grep -qx 'Name=My App-1.2' "$e" || fail "appimage-sync: name"
+grep -qx "Exec=\"$t/ai/Applications/My App-1.2-x86_64.AppImage\"" "$e" || fail "appimage-sync: exec"
+[ -x "$t/ai/Applications/My App-1.2-x86_64.AppImage" ] || fail "appimage-sync: not made executable"
+[ "$(find "$t/ai/.local/share/applications" -type f | wc -l)" -eq 1 ] || fail "appimage-sync: unsafe name not skipped"
+sh bin/app-menu "$t/ai/.local/share/applications" | grep -q "label=\"My App-1.2\".*command=\"&quot;$t/ai/Applications/My App-1.2-x86_64.AppImage&quot;\"" || fail "app-menu: AppImage entry"
+rm "$t/ai/Applications/My App-1.2-x86_64.AppImage"
+HOME=$t/ai XDG_DATA_HOME='' sh bin/appimage-sync
+[ ! -f "$e" ] || fail "appimage-sync: stale entry kept"
+
+# sound-menu: the outputs and inputs of "wpctl status" become rows; warnings are ignored.
+mkdir -p "$t/stub"
+cat >"$t/stub/wpctl" <<'EOF'
+#!/bin/sh
+[ "$1" = status ] || exit 0
+echo "W mod.rt: RTKit error" >&2
+cat <<'EOS'
+PipeWire 'pipewire-0' [1.6.8]
+ └─ Clients:
+        33. WirePlumber
+Audio
+ ├─ Devices:
+ │      50. Built-in Audio                      [alsa]
+ ├─ Sinks:
+ │  *   54. Built-in Audio Analog Stereo        [vol: 0.40]
+ │      61. HDMI 1                              [vol: 1.00]
+ ├─ Sources:
+ │  *   55. Built-in Audio Analog Stereo        [vol: 1.00]
+ └─ Streams:
+Video
+ ├─ Sources:
+ │      70. Camera
+EOS
+EOF
+printf '#!/bin/sh\ncat >"%s/menu"\nexit 1\n' "$t" >"$t/stub/fuzzel"
+chmod +x "$t/stub/wpctl" "$t/stub/fuzzel"
+PATH="$t/stub:$PATH" sh bin/sound-menu
+[ "$(cat "$t/menu")" = "Output: Built-in Audio Analog Stereo  ●	54
+Output: HDMI 1	61
+Input: Built-in Audio Analog Stereo  ●	55
+Mute microphone	mic" ] || fail "sound-menu rows"
+
+echo "all checks passed"

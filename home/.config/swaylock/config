@@ -1,0 +1,26 @@
+# Template: edit in the repository, then run user.sh.
+
+color=@bg@
+font=@font_ui@
+indicator-radius=48
+indicator-thickness=4
+
+inside-color=@surface@
+inside-clear-color=@surface@
+inside-ver-color=@surface@
+inside-wrong-color=@surface@
+
+ring-color=@border@
+ring-clear-color=@warn@
+ring-ver-color=@accent@
+ring-wrong-color=@critical@
+
+key-hl-color=@accent@
+bs-hl-color=@muted@
+line-color=00000000
+separator-color=00000000
+
+text-color=@text@
+text-clear-color=@text@
+text-ver-color=@text@
+text-wrong-color=@text@

@@ -1,0 +1,83 @@
+#!/bin/sh
+# Wi-Fi menu: fuzzel in front of iwctl. Runs only while it is open.
+# Started by a click on the bar's Wi-Fi icon.
+esc=$(printf '\033')
+plain() { sed "s/$esc\[[0-9;]*m//g"; } # iwctl colours its tables
+note() { notify-send "Wi-Fi" "$1"; }
+
+trap 'pkill -USR2 -x vola-bar' EXIT # the bar reads the new state
+
+dev=$(iwctl station list | plain | awk 'NR > 4 && NF >= 2 { print $1; exit }')
+if [ -z "$dev" ]; then
+	# A device that is switched off is not a station. Columns of "device list": name,
+	# address, powered, adapter, mode.
+	off=$(iwctl device list | plain | awk 'NR > 4 && $3 == "off" { print $1; exit }')
+	[ -n "$off" ] || { note "No Wi-Fi device found."; exit 1; }
+	[ "$(echo "Turn Wi-Fi on" | fuzzel --dmenu --prompt "Wi-Fi  " --lines 1)" = "Turn Wi-Fi on" ] &&
+		iwctl device "$off" set-property Powered on >/dev/null 2>&1
+	exit 0
+fi
+# The list shown is what iwd already knows; this scan refreshes it for "Scan again".
+iwctl station "$dev" scan >/dev/null 2>&1
+
+# One line per network: name, tab, security, tab, ">" if connected.
+# Columns of "get-networks": mark at 3, name at 7 (34 wide), security at 41.
+nets=$(iwctl station "$dev" get-networks | plain | awk 'NR > 4 && NF && !/No networks available/ {
+	name = substr($0, 7, 34); sub(/ +$/, "", name)
+	sec = substr($0, 41, 20); gsub(/ /, "", sec)
+	print name "\t" sec "\t" substr($0, 3, 1)
+}')
+current=$(printf '%s\n' "$nets" | awk -F'\t' '$3 == ">" { print $1 }')
+known=$(iwctl known-networks list | plain | awk 'NR > 4 && NF { n = substr($0, 3, 34); sub(/ +$/, "", n); print n }')
+
+items=$(
+	[ -z "$current" ] || echo "Disconnect from $current"
+	printf '%s\n' "$nets" | awk -F'\t' '$1 != "" && $3 != ">" { print $1 }'
+	echo "Scan again"
+	[ -z "$known" ] || echo "Forget a network"
+	echo "Turn Wi-Fi off"
+)
+# As tall as the list, so the menu has no empty rows.
+choice=$(printf '%s\n' "$items" | fuzzel --dmenu --prompt "Wi-Fi  " --lines "$(printf '%s\n' "$items" | wc -l)") || exit 0
+
+case $choice in
+'') exit 0 ;;
+"Scan again")
+	sleep 3
+	exec "$0"
+	;;
+"Disconnect from $current")
+	iwctl station "$dev" disconnect >/dev/null 2>&1
+	note "Disconnected from $current."
+	exit 0
+	;;
+"Forget a network")
+	name=$(printf '%s\n' "$known" | fuzzel --dmenu --prompt "Forget  " --lines "$(printf '%s\n' "$known" | wc -l)") || exit 0
+	[ -z "$name" ] || { iwctl known-networks "$name" forget >/dev/null 2>&1 && note "Forgot $name."; }
+	exit 0
+	;;
+"Turn Wi-Fi off")
+	iwctl device "$dev" set-property Powered off >/dev/null 2>&1
+	exit 0
+	;;
+esac
+
+sec=$(printf '%s\n' "$nets" | awk -F'\t' -v n="$choice" '$1 == n { print $2; exit }')
+if [ "$sec" = psk ] && ! printf '%s\n' "$known" | grep -Fxq -- "$choice"; then
+	pass=$(fuzzel --dmenu --password --prompt-only "Passphrase for $choice  ") || exit 0
+	[ -n "$pass" ] || exit 0
+	# iwctl takes the passphrase only as an argument or on a terminal. iwd then keeps it
+	# in /var/lib/iwd, readable by root only.
+	set -- --passphrase "$pass"
+else
+	set --
+fi
+# No terminal: a network that needs more than a passphrase fails instead of waiting.
+if timeout 30 iwctl "$@" station "$dev" connect "$choice" </dev/null >/dev/null 2>&1; then
+	note "Connected to $choice."
+else
+	# Do not keep a passphrase that was typed just now and failed. A network that was
+	# already known stays known: it may only be out of range.
+	[ $# -eq 0 ] || iwctl known-networks "$choice" forget >/dev/null 2>&1
+	note "Could not connect to $choice."
+fi

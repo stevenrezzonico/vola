@@ -1,0 +1,26 @@
+# Template: edit in the repository, then run user.sh.
+# A few pictures of our own, in front of the icon theme in use (WhiteSur). GTK and the
+# launcher are both set to this theme.
+# actions/: plain arrows in the text colour for GTK's old "stock" names (go-previous and
+# the like, the file manager's toolbar), which icon themes no longer carry.
+# apps/: the file manager, Settings, the image viewer and the application folder, where
+# WhiteSur imitates Apple's own icons, and Micro, which it lacks.
+[Icon Theme]
+Name=Vola
+Comment=Toolbar arrows and a few application icons for the Vola desktop
+Inherits=@icon_theme@,Adwaita,hicolor
+Directories=actions,apps
+
+[actions]
+Size=16
+MinSize=8
+MaxSize=256
+Type=Scalable
+Context=Actions
+
+[apps]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+Context=Applications

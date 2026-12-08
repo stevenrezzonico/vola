@@ -1,0 +1,4 @@
+# Wi-Fi (iwd does its own DHCP), DNS, Bluetooth. Ethernet is busybox udhcpc.
+iwd
+openresolv
+bluez

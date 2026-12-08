@@ -1,0 +1,57 @@
+#!/bin/sh
+# Mount or unmount a USB filesystem under /media/<kernel-name>.
+# Called by udev (90-usb-mount.rules) and by the user through doas.
+#
+# usage: usb-mount add|remove KERNEL-NAME     (for example: usb-mount remove sdb1)
+#
+# This mounts untrusted media as root, so everything is an allow-list, and the
+# script checks the device itself instead of trusting its caller.
+set -eu
+
+owner=@user_name@
+action=${1:-}
+name=${2:-}
+
+case $name in
+'' | *[!a-z0-9]*) echo "usage: usb-mount add|remove KERNEL-NAME" >&2; exit 2 ;;
+esac
+dev=/dev/$name
+dir=/media/$name
+log() { logger -t usb-mount "$name: $*"; }
+
+case $action in
+add)
+	props=$(udevadm info --query=property --name="$dev")
+	echo "$props" | grep -qx 'ID_BUS=usb' || { log "not a USB device"; exit 1; }
+	echo "$props" | grep -qx 'ID_FS_USAGE=filesystem' || { log "no filesystem"; exit 1; }
+	fs=$(echo "$props" | sed -n 's/^ID_FS_TYPE=//p')
+	own=uid=$(id -u "$owner"),gid=$(id -g "$owner"),umask=077
+	case $fs in
+	vfat | exfat) type=$fs opts=,$own ;;
+	ntfs) type=ntfs3 opts=,$own ;;
+	ext4) type=ext4 opts= ;;
+	*) log "filesystem '$fs' is not allowed"; exit 1 ;;
+	esac
+	mountpoint -q "$dir" && exit 0
+	mkdir -p "$dir"
+	if mount -t "$type" -o "nosuid,nodev,noexec,noatime$opts" "$dev" "$dir"; then
+		log "mounted $fs on $dir"
+	else
+		rmdir "$dir"
+		log "mount failed"
+		exit 1
+	fi
+	;;
+remove)
+	if mountpoint -q "$dir"; then
+		# Lazy unmount as fallback: after an unplug the device is already gone.
+		umount "$dir" 2>/dev/null || umount -l "$dir"
+		log "unmounted $dir"
+	fi
+	[ ! -d "$dir" ] || rmdir "$dir"
+	;;
+*)
+	echo "usage: usb-mount add|remove KERNEL-NAME" >&2
+	exit 2
+	;;
+esac

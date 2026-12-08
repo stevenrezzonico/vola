@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Appearance, background, font, bar, lock time, keyboard, mouse
+Exec=vola-settings
+Icon=vola-settings
+Categories=Settings;
