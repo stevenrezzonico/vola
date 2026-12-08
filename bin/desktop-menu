@@ -11,6 +11,8 @@ if [ -z "$at" ] && [ $# -eq 4 ]; then
 	if [ "$2" -gt $(($4 / 2)) ]; then v=bottom y=$(($4 - $2)); else v=top y=$2; fi
 	at="--anchor=$v-$h --x-margin=$x --y-margin=$y"
 fi
+# The place is this menu's alone: what it starts (Settings, and the menus Settings opens) must not inherit it.
+unset VOLA_MENU VOLA_POINTER
 choice=$(printf '%s\n' Applications Web Files Terminal Settings Lock Suspend "Log out" Restart "Power off" |
 	fuzzel --dmenu --hide-prompt --lines 10 --width 18 $at) || exit 0
 case $choice in
