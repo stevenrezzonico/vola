@@ -1395,6 +1395,7 @@ static void cursor_button(struct wl_listener *listener, void *data)
 		snprintf(at, sizeof at, "%d %d %d %d", (int)cursor->x - b.x, (int)cursor->y - b.y, b.width, b.height);
 		setenv("VOLA_POINTER", at, 1);
 		spawn(cfg.menu);
+		unsetenv("VOLA_POINTER"); /* for this menu only, not for what a key starts later */
 		return;
 	}
 	if (part == PART_SURFACE || part == PART_NONE || !v) {

@@ -13,7 +13,7 @@ if [ -z "$dev" ]; then
 	# address, powered, adapter, mode.
 	off=$(iwctl device list | plain | awk 'NR > 4 && $3 == "off" { print $1; exit }')
 	[ -n "$off" ] || { note "No Wi-Fi device found."; exit 1; }
-	[ "$(echo "Turn Wi-Fi on" | fuzzel --dmenu --prompt "Wi-Fi  " --lines 1)" = "Turn Wi-Fi on" ] &&
+	[ "$(echo "Turn Wi-Fi on" | fuzzel --dmenu ${VOLA_MENU:-} --prompt "Wi-Fi  " --lines 1)" = "Turn Wi-Fi on" ] &&
 		iwctl device "$off" set-property Powered on >/dev/null 2>&1
 	exit 0
 fi
@@ -38,7 +38,7 @@ items=$(
 	echo "Turn Wi-Fi off"
 )
 # As tall as the list, so the menu has no empty rows.
-choice=$(printf '%s\n' "$items" | fuzzel --dmenu --prompt "Wi-Fi  " --lines "$(printf '%s\n' "$items" | wc -l)") || exit 0
+choice=$(printf '%s\n' "$items" | fuzzel --dmenu ${VOLA_MENU:-} --prompt "Wi-Fi  " --lines "$(printf '%s\n' "$items" | wc -l)") || exit 0
 
 case $choice in
 '') exit 0 ;;
@@ -52,7 +52,7 @@ case $choice in
 	exit 0
 	;;
 "Forget a network")
-	name=$(printf '%s\n' "$known" | fuzzel --dmenu --prompt "Forget  " --lines "$(printf '%s\n' "$known" | wc -l)") || exit 0
+	name=$(printf '%s\n' "$known" | fuzzel --dmenu ${VOLA_MENU:-} --prompt "Forget  " --lines "$(printf '%s\n' "$known" | wc -l)") || exit 0
 	[ -z "$name" ] || { iwctl known-networks "$name" forget >/dev/null 2>&1 && note "Forgot $name."; }
 	exit 0
 	;;
@@ -64,7 +64,7 @@ esac
 
 sec=$(printf '%s\n' "$nets" | awk -F'\t' -v n="$choice" '$1 == n { print $2; exit }')
 if [ "$sec" = psk ] && ! printf '%s\n' "$known" | grep -Fxq -- "$choice"; then
-	pass=$(fuzzel --dmenu --password --prompt-only "Passphrase for $choice  ") || exit 0
+	pass=$(fuzzel --dmenu ${VOLA_MENU:-} --password --prompt-only "Passphrase for $choice  ") || exit 0
 	[ -n "$pass" ] || exit 0
 	# iwctl takes the passphrase only as an argument or on a terminal. iwd then keeps it
 	# in /var/lib/iwd, readable by root only.

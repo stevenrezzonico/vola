@@ -24,7 +24,7 @@ devices=$(wpctl status 2>/dev/null | awk -v tab="$tab" '
 if wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | grep -q MUTED; then mic="Unmute microphone"; else mic="Mute microphone"; fi
 
 items=$(printf '%s\n%s\tmic\n' "$devices" "$mic")
-action=$(printf '%s\n' "$items" | fuzzel --dmenu --with-nth=1 --accept-nth=2 --prompt "Sound  " \
+action=$(printf '%s\n' "$items" | fuzzel --dmenu ${VOLA_MENU:-} --with-nth=1 --accept-nth=2 --prompt "Sound  " \
 	--lines "$(printf '%s\n' "$items" | wc -l)") || exit 0
 case $action in
 '') exit 0 ;;

@@ -8,7 +8,7 @@ note() { notify-send "Bluetooth" "$1"; }
 # As tall as the list, so the menu has no empty rows.
 pick() {
 	items=$(cat)
-	printf '%s\n' "$items" | fuzzel --dmenu --with-nth=1 --accept-nth=2 --prompt "Bluetooth  " \
+	printf '%s\n' "$items" | fuzzel --dmenu ${VOLA_MENU:-} --with-nth=1 --accept-nth=2 --prompt "Bluetooth  " \
 		--lines "$(printf '%s\n' "$items" | wc -l)"
 }
 # devices [Paired]: "MAC<TAB>name" per device

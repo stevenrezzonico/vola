@@ -11,7 +11,9 @@
  */
 #define _GNU_SOURCE
 #include <assert.h>
+#include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <glob.h>
 #include <poll.h>
 #include <signal.h>
@@ -82,7 +84,7 @@ static struct {
 struct toplevel {
 	struct zwlr_foreign_toplevel_handle_v1 *handle;
 	char title[128], app[64];
-	bool active, minimized;
+	bool active, minimized, maximized;
 	struct toplevel *next;
 };
 
@@ -161,6 +163,16 @@ static bool muted;
 static int battery = -1;
 static bool charging;
 static int timer_fd = -1;
+
+/* The menu of a right click on a window's item: fuzzel runs it, we wait for the answer. */
+enum act { ACT_SHOW, ACT_NEW, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_CLOSE_ALL };
+static struct {
+	int fd; /* fuzzel's answer comes here; -1 while no menu is open */
+	pid_t pid;
+	char app[64];
+	int n;
+	struct { enum act act; struct toplevel *win; } item[24];
+} menu = {.fd = -1};
 
 static void die(const char *what)
 {
@@ -435,6 +447,55 @@ static const char *icon_for(const char *app)
 	return I_WINDOW;
 }
 
+/* Windows of one application are one item on the bar. */
+static bool same_app(const struct toplevel *a, const struct toplevel *b)
+{
+	return a == b || (a->app[0] && !strcmp(a->app, b->app));
+}
+static struct toplevel *app_first(struct toplevel *t)
+{
+	for (struct toplevel *u = toplevels; u; u = u->next)
+		if (same_app(u, t))
+			return u;
+	return t;
+}
+static int app_count(const struct toplevel *t)
+{
+	int n = 0;
+	for (struct toplevel *u = toplevels; u; u = u->next)
+		n += same_app(u, t);
+	return n;
+}
+/* The window an item stands for: the focused one, else the first that is not minimized. */
+static struct toplevel *app_shown(struct toplevel *t)
+{
+	struct toplevel *open = NULL;
+	for (struct toplevel *u = toplevels; u; u = u->next) {
+		if (!same_app(u, t))
+			continue;
+		if (u->active)
+			return u;
+		if (!open && !u->minimized)
+			open = u;
+	}
+	return open ? open : app_first(t);
+}
+/* The application's next window after this one, around the end of the list. */
+static struct toplevel *app_next(struct toplevel *t)
+{
+	for (struct toplevel *u = t->next; u; u = u->next)
+		if (same_app(u, t))
+			return u;
+	return app_first(t);
+}
+static bool is_window(const struct toplevel *t)
+{
+	for (struct toplevel *u = toplevels; u; u = u->next)
+		if (u == t)
+			return true;
+	return false;
+}
+
 /* Fill segs[]; returns how many of them belong to the left side. */
 static int build(void)
 {
@@ -443,11 +504,19 @@ static int build(void)
 	add(I_LAUNCHER, true, &cfg.text, 30)->cmd = cfg.launcher;
 	/* Room for the right side is kept by stopping well before MAXSEG. */
 	for (struct toplevel *t = toplevels; t && nseg < MAXSEG - 16; t = t->next) {
-		const pixman_color_t *c = t->active ? &cfg.text : &cfg.muted;
+		if (app_first(t) != t)
+			continue;
+		struct toplevel *w = app_shown(t);
+		int n = app_count(t);
+		const pixman_color_t *c = w->active ? &cfg.text : &cfg.muted;
 		group++;
-		add(icon_for(t->app), true, &cfg.text, 6)->win = t;
-		truncate_chars(buf, sizeof buf, t->title, TITLE_MAX);
-		add(buf, false, c, GAP)->win = t;
+		add(icon_for(w->app), true, &cfg.text, 6)->win = w;
+		truncate_chars(buf, sizeof buf, w->title, TITLE_MAX);
+		add(buf, false, c, n > 1 ? 6 : GAP)->win = w;
+		if (n > 1) { /* how many windows the item holds */
+			snprintf(buf, sizeof buf, "%d", n);
+			add(buf, false, &cfg.muted, GAP)->win = w;
+		}
 	}
 	int left = nseg;
 
@@ -606,9 +675,10 @@ static void draw(void)
 	}
 	/* Windows that do not fit before the right side are left out, icon and title together. */
 	int shown = left;
-	for (int i = 1; i + 1 < left; i += 2) {
-		if (segs[i + 1].x1 + 8 * s > right_start) {
-			shown = i;
+	for (int i = 1; i < left; i++) {
+		if (segs[i].x1 + 8 * s > right_start) {
+			for (shown = i; shown > 1 && segs[shown - 1].group == segs[i].group; shown--)
+				;
 			break;
 		}
 	}
@@ -636,10 +706,14 @@ static void draw(void)
 			continue;
 		draw_text(b->pix, segs[i].icon ? font_icons : font_ui, segs[i].x0, h, segs[i].text, segs[i].colour);
 		/* The focused window: a line under its icon and title. */
-		if (segs[i].win && segs[i].win->active && !segs[i].icon)
+		if (segs[i].win && segs[i].win->active && segs[i].icon) {
+			int last = i;
+			while (last + 1 < left && segs[last + 1].group == segs[i].group)
+				last++;
 			pixman_image_fill_rectangles(PIXMAN_OP_SRC, b->pix, &cfg.accent, 1,
-				&(pixman_rectangle16_t){(int16_t)segs[i - 1].x0, (int16_t)(h - 2 * s),
-					(uint16_t)(segs[i].x1 - segs[i - 1].x0), (uint16_t)(2 * s)});
+				&(pixman_rectangle16_t){(int16_t)segs[i].x0, (int16_t)(h - 2 * s),
+					(uint16_t)(segs[last].x1 - segs[i].x0), (uint16_t)(2 * s)});
+		}
 	}
 
 	/* For tests: where each item is, in logical pixels, so a script can point at it. */
@@ -661,8 +735,24 @@ static void draw(void)
 
 /* --- clicks ---------------------------------------------------------------- */
 
-/* Start a command that outlives us and leaves no zombie: fork twice. */
-static void spawn(const char *cmd)
+/* Where a menu opened from the bar belongs: fuzzel options that put it at the pointer,
+ * against the bar. The menu scripts (wifi-menu and the others) pass VOLA_MENU on. */
+static void menu_place(bool at_pointer)
+{
+	char at[96];
+	bool right = bar.pointer_x > bar.width / 2;
+	snprintf(at, sizeof at, "--anchor=%s-%s --x-margin=%d --y-margin=4", strcmp(cfg.location, "top") ? "bottom" : "top",
+		right ? "right" : "left", right ? bar.width - bar.pointer_x : bar.pointer_x);
+	unsetenv("VOLA_POINTER");
+	if (at_pointer)
+		setenv("VOLA_MENU", at, 1);
+	else
+		unsetenv("VOLA_MENU");
+}
+
+/* Start a command that outlives us and leaves no zombie: fork twice. A menu is told
+ * where the pointer is; anything else is not, nor are the programs it starts. */
+static void spawn(const char *cmd, bool is_menu)
 {
 	pid_t pid = fork();
 	if (pid == 0) {
@@ -671,6 +761,7 @@ static void spawn(const char *cmd)
 			sigemptyset(&none);
 			sigprocmask(SIG_SETMASK, &none, NULL);
 			setsid();
+			menu_place(is_menu);
 			execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
 		}
 		_exit(0);
@@ -688,8 +779,138 @@ static void set_volume(const char *what)
 		update_volume();
 }
 
-/* Left: focus a window (the focused one is minimized instead), run an item's command,
- * mute. Middle: close a window. Right: the sound menu. */
+static void show(struct toplevel *t)
+{
+	if (t->minimized)
+		zwlr_foreign_toplevel_handle_v1_unset_minimized(t->handle);
+	zwlr_foreign_toplevel_handle_v1_activate(t->handle, seat);
+}
+
+/* An application id that is safe inside a shell command, and so can be started again. */
+static bool plain_name(const char *s)
+{
+	if (!*s || *s == '-')
+		return false;
+	for (; *s; s++)
+		if (!isalnum((unsigned char)*s) && !strchr("._-", *s))
+			return false;
+	return true;
+}
+
+/* The right-click menu of a window's item. With several windows it lists them first. */
+static void menu_open(struct toplevel *w)
+{
+	if (menu.fd >= 0)
+		return;
+	char text[4096] = "", line[160], title[128];
+	int n = app_count(w);
+	menu.n = 0;
+#define ITEM(label, action, window) do { \
+		if (menu.n < 24 && strlen(text) + strlen(label) + 2 < sizeof text) { \
+			strcat(text, label); strcat(text, "\n"); \
+			menu.item[menu.n].act = action; menu.item[menu.n++].win = window; \
+		} } while (0)
+	if (n > 1)
+		for (struct toplevel *u = toplevels; u; u = u->next) {
+			if (!same_app(u, w) || menu.n >= 16)
+				continue;
+			truncate_chars(title, sizeof title, u->title[0] ? u->title : u->app, 40);
+			for (char *c = title; *c; c++)
+				if (*c == '\n')
+					*c = ' ';
+			snprintf(line, sizeof line, "%s%s", title, u->active ? "  \u25cf" : "");
+			ITEM(line, ACT_SHOW, u);
+		}
+	if (plain_name(w->app))
+		ITEM("New window", ACT_NEW, w);
+	ITEM(w->minimized ? "Show" : "Minimize", ACT_MINIMIZE, w);
+	ITEM(w->maximized ? "Unmaximize" : "Maximize", ACT_MAXIMIZE, w);
+	if (n > 1) {
+		ITEM("Close this window", ACT_CLOSE, w);
+		ITEM("Close all windows", ACT_CLOSE_ALL, w);
+	} else {
+		ITEM("Close", ACT_CLOSE, w);
+	}
+#undef ITEM
+	snprintf(menu.app, sizeof menu.app, "%s", w->app);
+	int in[2], out[2];
+	if (pipe2(in, O_CLOEXEC) < 0)
+		return;
+	if (pipe2(out, O_CLOEXEC) < 0) {
+		close(in[0]), close(in[1]);
+		return;
+	}
+	menu.pid = fork();
+	if (menu.pid == 0) {
+		sigset_t none;
+		sigemptyset(&none);
+		sigprocmask(SIG_SETMASK, &none, NULL);
+		dup2(in[0], 0), dup2(out[1], 1);
+		menu_place(true);
+		snprintf(line, sizeof line, "exec fuzzel --dmenu --index --hide-prompt --lines %d --width %d $VOLA_MENU", menu.n, n > 1 ? 40 : 18);
+		execl("/bin/sh", "sh", "-c", line, (char *)NULL);
+		_exit(127);
+	}
+	close(in[0]), close(out[1]);
+	if (menu.pid < 0 || write(in[1], text, strlen(text)) < 0) {
+		close(in[1]), close(out[0]);
+		return;
+	}
+	close(in[1]);
+	menu.fd = out[0];
+}
+
+/* fuzzel has ended: its answer is the number of the chosen line, or nothing. A window
+ * may have closed meanwhile, so each one is looked up again. */
+static void menu_answer(void)
+{
+	char buf[16] = "";
+	ssize_t got = read(menu.fd, buf, sizeof buf - 1);
+	close(menu.fd);
+	menu.fd = -1;
+	waitpid(menu.pid, NULL, 0);
+	int i = got > 0 && isdigit((unsigned char)buf[0]) ? atoi(buf) : -1;
+	if (i < 0 || i >= menu.n)
+		return;
+	struct toplevel *w = menu.item[i].win;
+	char cmd[200];
+	if (menu.item[i].act == ACT_NEW) {
+		/* by its desktop file, as the launcher would; else the id is the command's name */
+		snprintf(cmd, sizeof cmd, "gtk-launch %s >/dev/null 2>&1 || exec %s", menu.app, menu.app);
+		spawn(cmd, false);
+		return;
+	}
+	if (!is_window(w) || strcmp(w->app, menu.app))
+		return;
+	switch (menu.item[i].act) {
+	case ACT_SHOW: show(w); break;
+	case ACT_MINIMIZE:
+		if (w->minimized)
+			show(w);
+		else
+			zwlr_foreign_toplevel_handle_v1_set_minimized(w->handle);
+		break;
+	case ACT_MAXIMIZE:
+		if (w->maximized)
+			zwlr_foreign_toplevel_handle_v1_unset_maximized(w->handle);
+		else
+			zwlr_foreign_toplevel_handle_v1_set_maximized(w->handle);
+		show(w);
+		break;
+	case ACT_CLOSE: zwlr_foreign_toplevel_handle_v1_close(w->handle); break;
+	case ACT_CLOSE_ALL:
+		for (struct toplevel *u = toplevels; u; u = u->next)
+			if (same_app(u, w))
+				zwlr_foreign_toplevel_handle_v1_close(u->handle);
+		break;
+	default: break;
+	}
+}
+
+/* Left: focus a window (the focused one is minimized instead; with several windows of
+ * one application, the next of them comes forward), run an item's command, mute.
+ * Middle: close a window. Right: a window's menu, the sound menu, an item's own menu;
+ * on the launcher button and on the empty bar, the desktop menu. */
 static void click(int x, uint32_t button)
 {
 	int g = group_at(x * bar.out->scale);
@@ -699,21 +920,29 @@ static void click(int x, uint32_t button)
 			continue;
 		if (s->win && button == BTN_MIDDLE) {
 			zwlr_foreign_toplevel_handle_v1_close(s->win->handle);
+		} else if (s->win && button == BTN_RIGHT) {
+			menu_open(s->win);
+		} else if (s->win && button == BTN_LEFT && s->win->active && app_count(s->win) > 1) {
+			show(app_next(s->win));
 		} else if (s->win && button == BTN_LEFT && s->win->active) {
 			zwlr_foreign_toplevel_handle_v1_set_minimized(s->win->handle);
 		} else if (s->win && button == BTN_LEFT) {
-			if (s->win->minimized)
-				zwlr_foreign_toplevel_handle_v1_unset_minimized(s->win->handle);
-			zwlr_foreign_toplevel_handle_v1_activate(s->win->handle, seat);
+			show(s->win);
 		} else if (s->volume && button == BTN_LEFT) {
 			set_volume("set-mute @DEFAULT_AUDIO_SINK@ toggle");
 		} else if (s->volume && button == BTN_RIGHT) {
-			spawn("sound-menu");
-		} else if (s->cmd && button == BTN_LEFT) {
-			spawn(s->cmd);
+			spawn("sound-menu", true);
+		} else if (s->cmd == cfg.launcher && button == BTN_LEFT) {
+			spawn(s->cmd, false);
+		} else if (s->cmd == cfg.launcher && button == BTN_RIGHT) {
+			spawn("desktop-menu", true);
+		} else if (s->cmd && (button == BTN_LEFT || button == BTN_RIGHT)) {
+			spawn(s->cmd, true);
 		}
 		return;
 	}
+	if (button == BTN_RIGHT)
+		spawn("desktop-menu", true);
 }
 
 /* Redraw when the pointer has moved onto another item, or off one. */
@@ -816,12 +1045,14 @@ static void toplevel_state(void *data, struct zwlr_foreign_toplevel_handle_v1 *h
 {
 	struct toplevel *t = data;
 	uint32_t *s;
-	t->active = t->minimized = false;
+	t->active = t->minimized = t->maximized = false;
 	wl_array_for_each(s, states) {
 		if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED)
 			t->active = true;
 		if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED)
 			t->minimized = true;
+		if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED)
+			t->maximized = true;
 	}
 }
 static void toplevel_done(void *data, struct zwlr_foreign_toplevel_handle_v1 *h)
@@ -1253,6 +1484,17 @@ static void self_test(void)
 	assert(atoi(buf) == -61 && rssi_level(-61) == 2 && rssi_level(-90) == 0 && rssi_level(-40) == 3);
 	iwctl_field(buf, sizeof buf, "  State   disconnected\n", "Connected network");
 	assert(!buf[0]);
+	/* two terminals and a browser: two items, and a click on the focused terminal's item
+	 * goes to the other terminal */
+	static struct toplevel w3 = {.app = "foot", .active = true}, w2 = {.app = "firefox", .next = &w3},
+		w1 = {.app = "foot", .minimized = true, .next = &w2}, lone = {.app = ""};
+	toplevels = &w1;
+	assert(app_first(&w3) == &w1 && app_first(&w2) == &w2 && app_count(&w1) == 2 && app_count(&w2) == 1);
+	assert(app_shown(&w1) == &w3 && app_next(&w3) == &w1 && app_next(&w1) == &w3 && app_next(&w2) == &w2);
+	w3.active = false;
+	assert(app_shown(&w1) == &w3 && is_window(&w2) && !is_window(&lone) && app_count(&lone) == 0);
+	assert(plain_name("org.xfce.mousepad") && !plain_name("a;b") && !plain_name("") && !plain_name("-x"));
+	toplevels = NULL;
 	pixman_color_t c = colour("0A84FF");
 	assert(c.red == 0x0a0a && c.green == 0x8484 && c.blue == 0xffff);
 	puts("vola-bar: self-test passed");
@@ -1306,7 +1548,7 @@ int main(int argc, char **argv)
 
 	struct pollfd fds[] = {
 		{wl_display_get_fd(display), POLLIN, 0}, {timer_fd, POLLIN, 0},
-		{signal_fd, POLLIN, 0}, {link_fd, POLLIN, 0},
+		{signal_fd, POLLIN, 0}, {link_fd, POLLIN, 0}, {-1, POLLIN, 0},
 	};
 	for (;;) {
 		while (wl_display_prepare_read(display) != 0)
@@ -1314,7 +1556,9 @@ int main(int argc, char **argv)
 		draw();
 		if (wl_display_flush(display) < 0 && errno != EAGAIN)
 			break;
-		if (poll(fds, 4, -1) < 0 && errno != EINTR)
+		fds[4].fd = menu.fd; /* -1 while no menu is open: poll skips it */
+		fds[4].revents = 0;
+		if (poll(fds, 5, -1) < 0 && errno != EINTR)
 			break;
 		if (fds[0].revents & POLLIN) {
 			if (wl_display_read_events(display) < 0)
@@ -1342,6 +1586,8 @@ int main(int argc, char **argv)
 				}
 			}
 		}
+		if (fds[4].revents && menu.fd >= 0)
+			menu_answer();
 		if (fds[3].revents & POLLIN) {
 			while (recv(link_fd, scratch, sizeof scratch, 0) > 0)
 				;
