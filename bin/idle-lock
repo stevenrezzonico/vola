@@ -1,6 +1,6 @@
 #!/bin/sh
 # Lock when idle, screen off a little later, back on at activity. Becomes swayidle:
-# no extra process. Both times are settings (bin/vola-settings), in seconds:
+# no extra process. Both times are settings (src/vola-settings.c), in seconds:
 # "Lock after", and "Screen off" counted from the lock (30 unless set; "never" keeps it on).
 # /etc/zzz.d/suspend sends SIGUSR1 to swayidle, which fires both timeouts at once.
 conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola

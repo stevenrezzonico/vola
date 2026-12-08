@@ -16,7 +16,7 @@ gtk_dark=1        # GTK applications: 1 dark, 0 light
 icon_theme=WhiteSur-dark  # WhiteSur with small icons drawn for a dark, or light, background
 term_bg=$bg       # terminal background: the desktop colour when dark, white when light
 
-# Settings (bin/vola-settings, bin/theme-toggle) write these files and run user.sh again.
+# Settings (src/vola-settings.c, bin/theme-toggle) write these files and run user.sh again.
 _conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola
 bar_location=bottom  # or top
 [ "$(cat "$_conf/bar" 2>/dev/null)" != top ] || bar_location=top

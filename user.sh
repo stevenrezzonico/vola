@@ -11,7 +11,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 sh "$here/theme/render.sh" "$tmp"
 
-backup=$HOME/.vola-backup/$(date +%Y%m%d-%H%M%S)
+# Settings changes something every few seconds: its backups share one directory, which
+# then holds each file as it was before the last change (VOLA_BACKUP=settings, from theme-toggle).
+backup=$HOME/.vola-backup/${VOLA_BACKUP:-$(date +%Y%m%d-%H%M%S)}
 (cd "$tmp" && find . -type f) | while read -r f; do
 	f=${f#./}
 	if [ -f "$HOME/$f" ]; then

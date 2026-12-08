@@ -1,0 +1,510 @@
+/* vola-settings: the Settings window (GTK 3). Runs only while it is open.
+ *
+ * Each setting is one small file in ~/.config/vola that holds the non-default value, or
+ * does not exist. theme/palette.sh reads the files; "theme-toggle apply" renders the
+ * configuration again and puts it into effect. To add a setting: a line in opts[] below
+ * and its file in palette.sh.
+ *
+ *   vola-settings [PAGE]   PAGE: the start of a page's name, as in "vola-settings sound"
+ *   vola-settings --test   self-check, no window
+ */
+#include <ctype.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <glib/gstdio.h>
+#include <gtk/gtk.h>
+
+enum kind { CHOICE, FLAG };
+enum apply { THEME, IDLE };
+
+/* A CHOICE lists "label<TAB>value" lines; def is the value that means "no file".
+ * A FLAG is a switch; def is what the file holds when it exists. Most flags are on when
+ * the file exists; on_when_absent is for a file that turns something off. */
+struct opt {
+	const char *page, *label, *file, *def;
+	enum kind kind;
+	bool on_when_absent;
+	const char *choices;
+	enum apply apply;
+};
+
+static const char ACCENTS[] = "Blue\tblue\nPurple\tpurple\nPink\tpink\nOrange\torange\nGreen\tgreen\nGraphite\tgraphite";
+static const char FONTS[] = "Inter\tinter\nNimbus Sans (like Helvetica)\tnimbus";
+static const char SIZES[] = "Small\tsmall\nNormal\tnormal\nLarge\tlarge";
+static const char BARS[] = "Bottom\tbottom\nTop\ttop";
+static const char DATES[] = "Day/month/year\tdmy\nMonth/day/year\tmdy\nYear-month-day\tiso";
+static const char SPEEDS[] = "Slowest\t-1\nSlow\t-0.5\nNormal\t0\nFast\t0.5\nFastest\t1";
+static const char LOCKS[] = "1 minute\t60\n2 minutes\t120\n5 minutes\t300\n10 minutes\t600\n30 minutes\t1800\n1 hour\t3600";
+static const char OFFS[] = "30 seconds after the lock\t30\n5 minutes after the lock\t300\n15 minutes after the lock\t900\nNever\tnever";
+static const char LAYOUTS[] = "As installed\tdefault\nEnglish (US)\tus\nEnglish (UK)\tgb\nGerman\tde\nSwiss\tch\nFrench\tfr\n"
+	"Italian\tit\nSpanish\tes\nPortuguese\tpt\nDutch\tnl\nSwedish\tse\nNorwegian\tno\nDanish\tdk\nFinnish\tfi\nPolish\tpl";
+
+#define MOUSE "Mouse and keyboard"
+static const struct opt opts[] = {
+	{"Appearance", "Dark mode", "mode", "dark", FLAG, false, NULL, THEME},
+	{"Appearance", "Accent colour", "accent", "blue", CHOICE, false, ACCENTS, THEME},
+	{"Appearance", "Background", "wallpaper", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures */
+	{"Appearance", "Font", "font", "inter", CHOICE, false, FONTS, THEME},
+	{"Appearance", "Text size", "size", "normal", CHOICE, false, SIZES, THEME},
+	{"Desktop", "Bar position", "bar", "bottom", CHOICE, false, BARS, THEME},
+	{"Desktop", "12-hour clock", "clock", "12", FLAG, false, NULL, THEME},
+	{"Desktop", "Date", "date", "dmy", CHOICE, false, DATES, THEME},
+	{"Desktop", "Do not disturb", "dnd", "on", FLAG, false, NULL, THEME},
+	{MOUSE, "Pointer speed", "pointer", "0", CHOICE, false, SPEEDS, THEME},
+	{MOUSE, "Tap to click", "tap", "no", FLAG, true, NULL, THEME},
+	{MOUSE, "Natural scrolling", "natural", "no", FLAG, true, NULL, THEME},
+	{MOUSE, "Keyboard layout", "layout", "default", CHOICE, false, LAYOUTS, THEME},
+	{"Screen", "Lock after", "lock", "300", CHOICE, false, LOCKS, IDLE},
+	{"Screen", "Screen off", "screenoff", "30", CHOICE, false, OFFS, IDLE},
+};
+static const char *const pages[] = {"Appearance", "Desktop", MOUSE, "Screen", "Sound", "Network", "About"};
+
+/* --- the files ---------------------------------------------------------------- */
+
+static char *conf_path(const char *file)
+{
+	const char *xdg = g_getenv("XDG_CONFIG_HOME");
+	if (xdg && xdg[0])
+		return g_build_filename(xdg, "vola", file, NULL);
+	return g_build_filename(g_get_home_dir(), ".config", "vola", file, NULL);
+}
+
+/* The stored value, or def when there is no file or it is empty. Free the result. */
+static char *get_value(const char *file, const char *def)
+{
+	char *path = conf_path(file), *text = NULL;
+	if (g_file_get_contents(path, &text, NULL, NULL))
+		g_strstrip(text);
+	g_free(path);
+	if (text && text[0])
+		return text;
+	g_free(text);
+	return g_strdup(def);
+}
+
+/* Store a value; the default is stored as no file. */
+static void set_value(const char *file, const char *value, const char *def)
+{
+	char *path = conf_path(file), *dir = g_path_get_dirname(path);
+	if (!strcmp(value, def)) {
+		g_unlink(path);
+	} else {
+		char *text = g_strconcat(value, "\n", NULL);
+		g_mkdir_with_parents(dir, 0755);
+		g_file_set_contents(path, text, -1, NULL);
+		g_free(text);
+	}
+	g_free(dir);
+	g_free(path);
+}
+
+static bool flag_get(const struct opt *o)
+{
+	char *path = conf_path(o->file);
+	bool exists = g_file_test(path, G_FILE_TEST_EXISTS);
+	g_free(path);
+	return exists != o->on_when_absent;
+}
+
+static void flag_set(const struct opt *o, bool on)
+{
+	set_value(o->file, on != o->on_when_absent ? o->def : "", "");
+}
+
+/* --- putting a change into effect ------------------------------------------------ */
+
+static GPid applying;
+static bool apply_again;
+static GtkCssProvider *css;
+
+/* The open window follows a change of mode, accent, font or text size: the files GTK
+ * read at start have just been rendered again. */
+static void reload_look(void)
+{
+	char *ini = g_build_filename(g_get_user_config_dir(), "gtk-3.0", "settings.ini", NULL);
+	char *sheet = g_build_filename(g_get_user_config_dir(), "gtk-3.0", "gtk.css", NULL);
+	GKeyFile *k = g_key_file_new();
+	GtkSettings *s = gtk_settings_get_default();
+	if (g_key_file_load_from_file(k, ini, G_KEY_FILE_NONE, NULL)) {
+		char *font = g_key_file_get_string(k, "Settings", "gtk-font-name", NULL);
+		g_object_set(s, "gtk-application-prefer-dark-theme",
+			g_key_file_get_boolean(k, "Settings", "gtk-application-prefer-dark-theme", NULL), NULL);
+		if (font)
+			g_object_set(s, "gtk-font-name", font, NULL);
+		g_free(font);
+	}
+	g_key_file_free(k);
+	if (!css) {
+		css = gtk_css_provider_new();
+		gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(css),
+			GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+	}
+	gtk_css_provider_load_from_path(css, sheet, NULL);
+	g_free(ini);
+	g_free(sheet);
+}
+
+static void apply_theme(void);
+static void apply_done(GPid pid, gint status, gpointer data)
+{
+	g_spawn_close_pid(pid);
+	applying = 0;
+	reload_look();
+	if (apply_again) {
+		apply_again = false;
+		apply_theme();
+	}
+}
+
+/* One "theme-toggle apply" at a time; changes made while it runs get one more run. */
+static void apply_theme(void)
+{
+	char *argv[] = {"theme-toggle", "apply", NULL};
+	if (applying) {
+		apply_again = true;
+		return;
+	}
+	if (g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &applying, NULL))
+		g_child_watch_add(applying, apply_done, NULL);
+	else
+		applying = 0;
+}
+
+static void run(const char *command)
+{
+	char *argv[] = {"sh", "-c", (char *)command, NULL};
+	g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
+}
+
+static void apply(const struct opt *o)
+{
+	if (o->apply == IDLE)
+		run("pkill -x swayidle; exec idle-lock >/dev/null 2>&1"); /* the new times */
+	else
+		apply_theme();
+}
+
+/* --- rows ------------------------------------------------------------------------ */
+
+static GtkWidget *row(GtkWidget *page, const char *label, GtkWidget *control)
+{
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 24), *text = gtk_label_new(label);
+	gtk_widget_set_halign(text, GTK_ALIGN_START);
+	gtk_widget_set_hexpand(text, TRUE);
+	gtk_widget_set_valign(control, GTK_ALIGN_CENTER);
+	gtk_box_pack_start(GTK_BOX(box), text, TRUE, TRUE, 0);
+	gtk_box_pack_start(GTK_BOX(box), control, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(page), box, FALSE, FALSE, 0);
+	return box;
+}
+
+static void choice_changed(GtkComboBox *combo, gpointer data)
+{
+	const struct opt *o = data;
+	const char *id = gtk_combo_box_get_active_id(combo);
+	if (!id)
+		return;
+	set_value(o->file, id, o->def);
+	apply(o);
+}
+
+static gboolean flag_changed(GtkSwitch *sw, gboolean on, gpointer data)
+{
+	flag_set(data, on);
+	apply(data);
+	return FALSE;
+}
+
+static int by_name(gconstpointer a, gconstpointer b)
+{
+	return g_strcmp0(*(char *const *)a, *(char *const *)b);
+}
+
+/* "Plain colour" and the pictures of ~/Pictures and its folders, as choices. */
+static void add_pictures(GString *list, const char *dir, int depth)
+{
+	GDir *d = g_dir_open(dir, 0, NULL);
+	const char *name;
+	GPtrArray *found = g_ptr_array_new_with_free_func(g_free);
+	while (d && (name = g_dir_read_name(d)))
+		g_ptr_array_add(found, g_build_filename(dir, name, NULL));
+	if (d)
+		g_dir_close(d);
+	g_ptr_array_sort(found, by_name);
+	for (guint i = 0; i < found->len; i++) {
+		const char *path = found->pdata[i];
+		if (g_file_test(path, G_FILE_TEST_IS_DIR)) {
+			if (depth < 2)
+				add_pictures(list, path, depth + 1);
+			continue;
+		}
+		char *lower = g_ascii_strdown(path, -1), *base = g_path_get_basename(path);
+		if ((g_str_has_suffix(lower, ".png") || g_str_has_suffix(lower, ".jpg") || g_str_has_suffix(lower, ".jpeg")) &&
+				!strpbrk(path, "\t\n"))
+			g_string_append_printf(list, "\n%s\t%s", base, path);
+		g_free(lower);
+		g_free(base);
+	}
+	g_ptr_array_free(found, TRUE);
+}
+
+static void add_option(GtkWidget *page, const struct opt *o)
+{
+	if (o->kind == FLAG) {
+		GtkWidget *sw = gtk_switch_new();
+		gtk_switch_set_active(GTK_SWITCH(sw), flag_get(o));
+		g_signal_connect(sw, "state-set", G_CALLBACK(flag_changed), (gpointer)o);
+		row(page, o->label, sw);
+		return;
+	}
+	GtkWidget *combo = gtk_combo_box_text_new();
+	GString *pictures = NULL;
+	const char *choices = o->choices;
+	if (!choices) {
+		char *dir = g_build_filename(g_get_home_dir(), "Pictures", NULL);
+		pictures = g_string_new("Plain colour\tnone");
+		add_pictures(pictures, dir, 1);
+		g_free(dir);
+		choices = pictures->str;
+	}
+	char **lines = g_strsplit(choices, "\n", -1), *now = get_value(o->file, o->def);
+	bool listed = false;
+	for (char **l = lines; *l; l++) {
+		char *tab = strchr(*l, '\t');
+		if (!tab)
+			continue;
+		*tab = 0;
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), tab + 1, *l);
+		listed |= !strcmp(tab + 1, now);
+	}
+	if (!listed) /* a value set by hand: shown as it is */
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), now, now);
+	gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), now);
+	gtk_widget_set_size_request(combo, 240, -1);
+	g_signal_connect(combo, "changed", G_CALLBACK(choice_changed), (gpointer)o);
+	row(page, o->label, combo);
+	g_strfreev(lines);
+	g_free(now);
+	if (pictures)
+		g_string_free(pictures, TRUE);
+}
+
+static void button_clicked(GtkButton *b, gpointer command)
+{
+	run(command);
+}
+
+static void add_button(GtkWidget *page, const char *label, const char *text, const char *command)
+{
+	GtkWidget *b = gtk_button_new_with_label(text);
+	g_signal_connect(b, "clicked", G_CALLBACK(button_clicked), (gpointer)command);
+	row(page, label, b);
+}
+
+/* The first line a command prints, or NULL when it fails. Free the result. */
+static char *output_of(const char *command)
+{
+	char *out = NULL;
+	int status = 1;
+	char *argv[] = {"sh", "-c", (char *)command, NULL};
+	if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL, &status, NULL) ||
+			status != 0 || !out || !out[0]) {
+		g_free(out);
+		return NULL;
+	}
+	char *end = strchr(out, '\n');
+	if (end)
+		*end = 0;
+	return out;
+}
+
+/* "Volume: 0.40 [MUTED]" from wpctl: the level in percent, -1 when it is not a level. */
+static int parse_volume(const char *line, bool *muted)
+{
+	if (!line || strncmp(line, "Volume: ", 8))
+		return -1;
+	*muted = strstr(line, "[MUTED]") != NULL;
+	return (int)(g_ascii_strtod(line + 8, NULL) * 100 + 0.5);
+}
+
+/* The fourth field of "brightnessctl -m": "intel_backlight,backlight,4800,50%,9600". */
+static int parse_brightness(const char *line)
+{
+	char **f = line ? g_strsplit(line, ",", -1) : NULL;
+	int percent = f && g_strv_length(f) >= 4 && isdigit((unsigned char)f[3][0]) ? atoi(f[3]) : -1;
+	g_strfreev(f);
+	return percent;
+}
+
+static void scale_changed(GtkRange *range, gpointer format)
+{
+	char *command = g_strdup_printf(format, (int)gtk_range_get_value(range));
+	run(command);
+	g_free(command);
+}
+
+static void add_scale(GtkWidget *page, const char *label, int value, int low, const char *format)
+{
+	GtkWidget *scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, low, 100, 5);
+	gtk_range_set_value(GTK_RANGE(scale), value);
+	gtk_scale_set_draw_value(GTK_SCALE(scale), FALSE);
+	gtk_widget_set_size_request(scale, 220, -1);
+	g_signal_connect(scale, "value-changed", G_CALLBACK(scale_changed), (gpointer)format);
+	row(page, label, scale);
+}
+
+static gboolean mute_changed(GtkSwitch *sw, gboolean on, gpointer data)
+{
+	run(on ? "wpctl set-mute @DEFAULT_AUDIO_SINK@ 1; pkill -USR1 -x vola-bar"
+		: "wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; pkill -USR1 -x vola-bar");
+	return FALSE;
+}
+
+static void add_about(GtkWidget *page, const char *label, char *value)
+{
+	GtkWidget *text = gtk_label_new(value ? value : "unknown");
+	gtk_label_set_selectable(GTK_LABEL(text), TRUE);
+	row(page, label, text);
+	g_free(value);
+}
+
+/* What a page has besides the settings in opts[]. */
+static void add_extras(GtkWidget *page, const char *name)
+{
+	if (!strcmp(name, "Screen")) {
+		char *line = output_of("brightnessctl -m");
+		int percent = parse_brightness(line);
+		if (percent >= 0) /* only where there is a backlight */
+			add_scale(page, "Brightness", percent, 5, "brightnessctl -q set %d%%");
+		g_free(line);
+		add_button(page, "Resolution, scale and arrangement", "Displays…", "wdisplays");
+	} else if (!strcmp(name, "Sound")) {
+		char *line = output_of("wpctl get-volume @DEFAULT_AUDIO_SINK@");
+		bool muted = false;
+		int level = parse_volume(line, &muted);
+		g_free(line);
+		if (level >= 0) {
+			GtkWidget *sw = gtk_switch_new();
+			add_scale(page, "Volume", level, 0, "wpctl set-volume @DEFAULT_AUDIO_SINK@ %d%%; pkill -USR1 -x vola-bar");
+			gtk_switch_set_active(GTK_SWITCH(sw), muted);
+			g_signal_connect(sw, "state-set", G_CALLBACK(mute_changed), NULL);
+			row(page, "Mute", sw);
+		}
+		add_button(page, "Output, input and microphone", "Devices…", "sound-menu");
+	} else if (!strcmp(name, "Network")) {
+		add_button(page, "Wi-Fi networks", "Wi-Fi…", "wifi-menu");
+		add_button(page, "Bluetooth devices", "Bluetooth…", "bt-menu");
+	} else if (!strcmp(name, "About")) {
+		add_about(page, "Desktop", g_strdup("Vola"));
+		add_about(page, "System", output_of(". /etc/os-release && echo \"$PRETTY_NAME\""));
+		add_about(page, "Kernel", output_of("uname -r"));
+		add_about(page, "Memory", output_of("awk '/^MemTotal/ { printf \"%.1f GB\\n\", $2 / 1048576 }' /proc/meminfo"));
+		add_about(page, "Disk, free", output_of("df -h / | awk 'NR == 2 { print $4 \" of \" $2 }'"));
+	}
+}
+
+/* --- self-check ------------------------------------------------------------------ */
+
+static int self_test(void)
+{
+	char *tmp = g_dir_make_tmp("vola-settings-XXXXXX", NULL), *v, *path;
+	g_assert_nonnull(tmp);
+	g_setenv("XDG_CONFIG_HOME", tmp, TRUE);
+	v = get_value("accent", "blue");
+	g_assert_cmpstr(v, ==, "blue");
+	g_free(v);
+	set_value("accent", "green", "blue");
+	v = get_value("accent", "blue");
+	g_assert_cmpstr(v, ==, "green");
+	g_free(v);
+	path = conf_path("accent");
+	set_value("accent", "blue", "blue"); /* the default is no file */
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	g_free(path);
+	const struct opt *dark = NULL, *tap = NULL;
+	for (size_t i = 0; i < G_N_ELEMENTS(opts); i++) {
+		if (!strcmp(opts[i].file, "mode"))
+			dark = &opts[i];
+		if (!strcmp(opts[i].file, "tap"))
+			tap = &opts[i];
+		/* every page named in opts[] exists, and every choice list holds its default */
+		bool known = false;
+		for (size_t p = 0; p < G_N_ELEMENTS(pages); p++)
+			known |= !strcmp(pages[p], opts[i].page);
+		g_assert_true(known);
+		if (opts[i].kind == CHOICE && opts[i].choices) {
+			char *needle = g_strdup_printf("\t%s\n", opts[i].def), *hay = g_strconcat(opts[i].choices, "\n", NULL);
+			g_assert_nonnull(strstr(hay, needle));
+			g_free(needle);
+			g_free(hay);
+		}
+	}
+	g_assert_true(dark && tap && !flag_get(dark) && flag_get(tap));
+	flag_set(dark, true);
+	flag_set(tap, false);
+	v = get_value("mode", "light");
+	g_assert_cmpstr(v, ==, "dark");
+	g_free(v);
+	v = get_value("tap", "yes");
+	g_assert_cmpstr(v, ==, "no");
+	g_free(v);
+	g_assert_true(flag_get(dark) && !flag_get(tap));
+	flag_set(dark, false);
+	flag_set(tap, true);
+	g_assert_true(!flag_get(dark) && flag_get(tap));
+	bool muted = false;
+	g_assert_cmpint(parse_volume("Volume: 0.40", &muted), ==, 40);
+	g_assert_false(muted);
+	g_assert_cmpint(parse_volume("Volume: 1.00 [MUTED]", &muted), ==, 100);
+	g_assert_true(muted);
+	g_assert_cmpint(parse_volume("no sink", &muted), ==, -1);
+	g_assert_cmpint(parse_brightness("intel_backlight,backlight,4800,50%,9600"), ==, 50);
+	g_assert_cmpint(parse_brightness(NULL), ==, -1);
+	path = g_build_filename(tmp, "vola", NULL);
+	g_rmdir(path);
+	g_rmdir(tmp);
+	g_free(path);
+	g_free(tmp);
+	puts("vola-settings: self-test passed");
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc > 1 && !strcmp(argv[1], "--test"))
+		return self_test();
+	gtk_init(&argc, &argv);
+
+	GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL), *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	GtkWidget *stack = gtk_stack_new(), *sidebar = gtk_stack_sidebar_new();
+	gtk_window_set_title(GTK_WINDOW(window), "Settings");
+	gtk_window_set_default_size(GTK_WINDOW(window), 720, 460);
+	gtk_window_set_icon_name(GTK_WINDOW(window), "vola-settings");
+	g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+	gtk_stack_sidebar_set_stack(GTK_STACK_SIDEBAR(sidebar), GTK_STACK(stack));
+	gtk_widget_set_size_request(sidebar, 190, -1);
+	gtk_box_pack_start(GTK_BOX(box), sidebar, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_VERTICAL), FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(box), stack, TRUE, TRUE, 0);
+	gtk_container_add(GTK_CONTAINER(window), box);
+
+	for (size_t p = 0; p < G_N_ELEMENTS(pages); p++) {
+		GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 18);
+		gtk_container_set_border_width(GTK_CONTAINER(page), 28);
+		for (size_t i = 0; i < G_N_ELEMENTS(opts); i++)
+			if (!strcmp(opts[i].page, pages[p]))
+				add_option(page, &opts[i]);
+		add_extras(page, pages[p]);
+		gtk_stack_add_titled(GTK_STACK(stack), page, pages[p], pages[p]);
+	}
+	gtk_widget_show_all(window);
+	if (argc > 1)
+		for (size_t p = 0; p < G_N_ELEMENTS(pages); p++)
+			if (!g_ascii_strncasecmp(pages[p], argv[1], strlen(argv[1]))) {
+				gtk_stack_set_visible_child_name(GTK_STACK(stack), pages[p]);
+				break;
+			}
+	gtk_main();
+	return 0;
+}

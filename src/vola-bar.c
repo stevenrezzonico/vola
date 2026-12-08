@@ -71,7 +71,7 @@ static const char *const app_icons[][2] = {
 	{"foot", "\U000F018D"}, {"firefox", "\U000F0239"}, {"pcmanfm", "\U000F024B"},
 	{"org.xfce.mousepad", "\U000F03EB"}, {"mpv", "\U000F040A"}, {"imv", "\U000F02E9"},
 	{"org.pwmt.zathura", "\U000F0226"}, {"galculator", "\U000F00EC"},
-	{"network.cycles.wdisplays", "\U000F0379"},
+	{"network.cycles.wdisplays", "\U000F0379"}, {"vola-settings", "\U000F0493"},
 };
 
 static struct {

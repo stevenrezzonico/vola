@@ -1,4 +1,4 @@
-# What compiling src/vola-bar.c, src/vola-apps.c and src/vola-wm.c needs. Added for the build and
+# What compiling the programs under src/ needs. Added for the build and
 # removed after it. wlroots0.20-dev brings elogind-dev (headers only; the owner allowed it, see DECISIONS).
 wlroots0.20-dev
 libxkbcommon-dev
@@ -13,3 +13,4 @@ pango-dev
 wayland-dev
 wayland-protocols
 wlr-protocols
+gtk+3.0-dev          # vola-settings

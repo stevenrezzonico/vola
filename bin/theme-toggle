@@ -1,5 +1,5 @@
 #!/bin/sh
-# Switch between the dark and the light palette. Started from Settings (bin/vola-settings).
+# Switch between the dark and the light palette. Started from Settings (src/vola-settings.c).
 # Desktop, bar, menus, launcher, notifications and lock screen change at once;
 # applications that are already open keep their colours until they are started again.
 set -eu
@@ -18,9 +18,8 @@ esac
 # is the default now (light, bottom): that counts as the default.
 if [ -z "$file" ]; then :; elif [ "$(cat "$conf/$file" 2>/dev/null)" = "$other" ]; then rm "$conf/$file"; else echo "$other" >"$conf/$file"; fi
 
-# shortcut: user.sh keeps a backup of the replaced files on every switch, in
-# ~/.vola-backup. Give user.sh a no-backup option if that directory grows too large.
-sh "$src/user.sh" >/dev/null
+# One backup directory for all switches, not one per switch: see user.sh.
+VOLA_BACKUP=settings sh "$src/user.sh" >/dev/null
 
 pkill -HUP -x vola-wm || true # reads wm.conf again
 pkill -x vola-bar || true

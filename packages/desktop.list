@@ -35,3 +35,4 @@ xdg-desktop-portal-wlr
 
 # Browser. No Widevine, no DRM workaround.
 firefox
+gtk+3.0             # the Settings window (src/vola-settings.c); the file manager and others use it too

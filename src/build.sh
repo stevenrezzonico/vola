@@ -1,13 +1,13 @@
 #!/bin/sh
 # Compile one of our C programs and run its self-test.
 #
-# usage: build.sh vola-bar|vola-apps|vola-wm OUT
+# usage: build.sh vola-bar|vola-apps|vola-wm|vola-settings OUT
 # Needs the packages of packages/build.list (install.sh adds them).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-name=${1:?usage: build.sh vola-bar|vola-apps|vola-wm OUT}
-out=${2:?usage: build.sh vola-bar|vola-apps|vola-wm OUT}
+name=${1:?usage: build.sh vola-bar|vola-apps|vola-wm|vola-settings OUT}
+out=${2:?usage: build.sh vola-bar|vola-apps|vola-wm|vola-settings OUT}
 wp=/usr/share/wayland-protocols
 wlr=/usr/share/wlr-protocols/unstable
 # Client code for the Wayland protocols the bar and the grid speak. xdg-shell and tablet are
@@ -27,6 +27,12 @@ vola-wm)
 	server="$wp/stable/xdg-shell/xdg-shell.xml $wlr/wlr-layer-shell-unstable-v1.xml
 		$wlr/wlr-output-power-management-unstable-v1.xml $wp/staging/cursor-shape/cursor-shape-v1.xml"
 	flags="-DWLR_USE_UNSTABLE -lm"
+	;;
+vola-settings)
+	# The Settings window: GTK 3, which the file manager and the other applications already bring.
+	libs="gtk+-3.0"
+	client=
+	flags="-Wno-deprecated-declarations"
 	;;
 *) echo "build.sh: no such program: $name" >&2; exit 1 ;;
 esac

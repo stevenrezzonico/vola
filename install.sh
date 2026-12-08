@@ -106,13 +106,13 @@ put() {
 	put "$here/system/$f" "/$f" "$mode"
 done
 put "$here/bin/usb-mount" /usr/local/sbin/usb-mount 755
-for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle vola-settings idle-lock appimage-sync launcher desktop-menu; do
+for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock appimage-sync launcher desktop-menu; do
 	put "$here/bin/$f" "/usr/local/bin/$f" 755
 done
 # The compositor, the bar and the application grid are C programs of our own (src/).
 # They are compiled here, and the compiler removed again.
 compile=
-for p in vola-bar vola-apps vola-wm; do
+for p in vola-bar vola-apps vola-wm vola-settings; do
 	if [ -f "/usr/local/bin/$p" ] && [ ! "$here/src/$p.c" -nt "/usr/local/bin/$p" ]; then
 		: # compiled by an earlier run, source unchanged
 	else

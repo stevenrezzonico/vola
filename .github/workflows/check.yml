@@ -29,3 +29,4 @@ jobs:
           sh src/build.sh vola-bar /tmp/vola-bar
           sh src/build.sh vola-apps /tmp/vola-apps
           sh src/build.sh vola-wm /tmp/vola-wm
+          sh src/build.sh vola-settings /tmp/vola-settings
