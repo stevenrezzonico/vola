@@ -13,9 +13,9 @@ Differences from the design document are in [docs/DECISIONS.md](docs/DECISIONS.m
 
 | | |
 |---|---|
-| ![Application grid](docs/screenshots/38-apps.png) Application grid | ![Settings menu](docs/screenshots/32-settings.png) Settings |
+| ![Application grid](docs/screenshots/38-apps.png) Application grid | ![Settings window](docs/screenshots/50-settings.png) Settings |
 | ![Dark mode](docs/screenshots/41-wm-dark.png) Dark mode | ![Launcher](docs/screenshots/31-start-menu.png) Launcher |
-| ![Application icons in the file manager](docs/screenshots/36-icons.png) WhiteSur icons | ![Settings with the Nimbus Sans font](docs/screenshots/37-font-nimbus.png) Nimbus Sans, the other font |
+| ![Application icons in the file manager](docs/screenshots/36-icons.png) WhiteSur icons | ![The menu of a right click on an application in the bar](docs/screenshots/51-bar-menu.png) Right click on the bar |
 | ![Green accent colour](docs/screenshots/34-accent-green.png) Accent colour, one of six | ![Background picker over a picture background](docs/screenshots/35-background.png) Background picture |
 
 More in [docs/screenshots](docs/screenshots).
@@ -26,7 +26,8 @@ Needs Alpine Linux 3.24 on x86_64, installed to disk (`setup-alpine`, mode `sys`
 repository enabled, a login user, and network for the first run. It was only tested on a fresh install:
 `install.sh` stops, with nothing changed, when a package of `packages/never.list` (elogind, polkit,
 NetworkManager, pulseaudio, a display manager and others) is installed or would be pulled in.
-There is no uninstall script yet; what the scripts replace is in the backup directories below.
+`sh uninstall.sh` (as root; `--dry-run` first) takes the files off again: what `install.sh` created is removed
+and what it replaced comes back from the backup. Packages, services and your home directory stay; it prints what is left.
 
 Get the repository onto the machine (`apk add git`, then `git clone https://github.com/stevenrezzonico/vola`), then:
 
@@ -50,49 +51,64 @@ Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station
 | The button at the left of the bar | Every application as a grid of icons over the whole screen. Click one to start it; click beside them or press Esc to close. Arrows and Enter work too; the wheel or Page Down shows the next page |
 | Right click on the desktop | Menu: applications, web, files, terminal, settings, lock, suspend, log out, restart, power off |
 | Super+Return | Terminal (foot) |
+| Super+E | Files (pcmanfm) |
+| Super+I | Settings |
 | Super+Q | Close window |
 | Super+L | Lock (the screen blinks off for a second, see DECISIONS.md) |
 | Alt+Tab, Alt+Shift+Tab | Next, previous window: it comes to the front while Alt is held |
 | Super+Left, Super+Right | Window on the left or right half of the screen |
 | Super+Up | Maximize, and back |
+| Super+Down | Minimize |
+| Super+F | Fullscreen, and back |
 | Drag a title bar; double click on it | Move the window; maximize, and back |
 | The three buttons of a title bar | Red closes, yellow minimizes (the bar's entry brings the window back), green maximizes |
 | Drag a window's edge or corner | Resize |
 | Super and drag with the left button; with the right button | Move the window from anywhere in it; resize it by the nearest corner |
 | Print | Screenshot of the screen to `~/Pictures` |
 | Shift+Print | Screenshot of a region to `~/Pictures` |
-| Volume up, down, mute | `wpctl` on the default sink, 5% steps, capped at 100% |
+| Volume up, down, mute | `wpctl` on the default sink, 5% steps, capped at 100%; a held key keeps stepping |
 | Microphone mute | `wpctl` on the default source |
-| Brightness up, down | `brightnessctl`, 5% steps |
+| Brightness up, down | `brightnessctl`, 5% steps; a held key keeps stepping |
 | Play/pause, next, previous | `playerctl` on the running player (mpv, Firefox) |
 
-The bar lists the open windows on the left, in the order they were opened, each with an icon
-for its application; the focused one is underlined. The clock is at the
-far right: the date in numbers, then the time. "Settings" (in the launcher and the right-click menu) moves the bar from the bottom of the screen to the top. A click on a
-name focuses that window and brings a minimized one back; a click on the focused one minimizes
-it, and a middle click closes it. A click on the Wi-Fi icon opens a
-menu of networks (connect, passphrase, disconnect, forget, Wi-Fi off and on); a click on the
-Bluetooth icon opens a menu of devices (connect, disconnect, pair, power). On the volume: the
-wheel changes it, a click mutes, a right click opens a menu of outputs and inputs. The Wi-Fi icon
-shows the signal in four steps, the battery icon the charge in ten, and the Bluetooth icon is
-bright while a device is connected. The part under the pointer is highlighted.
+The bar lists the open applications on the left, in the order they were opened, each with its icon and the
+title of its window; the focused one is underlined. Windows of one application share one item, which then
+also shows how many there are. The clock is at the far right: the date in numbers, then the time.
 
-Settings is a menu, with one small file per setting in `~/.config/vola`:
+| On the bar | Left click | Right click |
+|---|---|---|
+| The button at the left | Application grid | Desktop menu (applications, settings, lock, log out, power off) |
+| An application | Focus its window, or bring it back; on the focused one: minimize it, or go to the application's next window | Menu: its windows, New window, Minimize, Maximize, Close, Close all. A middle click closes the window |
+| Bluetooth | Menu of devices (connect, disconnect, pair, power) | The same |
+| Wi-Fi or network | Menu of networks (connect, passphrase, disconnect, forget, Wi-Fi off and on) | The same |
+| Volume | Mute; the wheel changes the volume | Menu of outputs and inputs |
+| Empty part | | Desktop menu |
 
-| Row | Choices |
+A menu opens where the pointer is. A click anywhere outside a menu closes it. The Wi-Fi icon shows the signal
+in four steps, the battery icon the charge in ten, and the Bluetooth icon is bright while a device is
+connected. The part under the pointer is highlighted.
+
+Settings is a window (`vola-settings`, GTK 3; Super+I, the launcher or the desktop menu) with a page per
+subject. It runs only while it is open. A change takes effect at once, and each setting is one small file
+in `~/.config/vola`:
+
+| Setting | Choices |
 |---|---|
-| Appearance | light, dark |
+| Dark mode | on, off |
 | Accent colour | blue, purple, pink, orange, green, graphite |
 | Background | plain colour, or a PNG or JPEG from `~/Pictures` (scaled to cover the screen) |
 | Font, Text size | Inter or Nimbus Sans (like Helvetica); small, normal, large |
-| Bar | bottom, top |
-| Clock, Date | 24 or 12 hours; day/month/year, month/day/year, year-month-day |
+| Bar position | bottom, top |
+| 12-hour clock, Date | on or off; day/month/year, month/day/year, year-month-day |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
-| Notifications | on, or "Do not disturb" (critical ones, such as low battery, still show) |
-| Mouse speed | five steps |
-| Touchpad | tap to click, natural scrolling: each on or off |
+| Do not disturb | notifications off (critical ones, such as low battery, still show) |
+| Pointer speed | five steps |
+| Tap to click, Natural scrolling | each on or off |
 | Keyboard layout | as installed, or one of 14 layouts |
-| Sound, Displays, Wi-Fi, Bluetooth | open those menus and tools |
+| Brightness | a slider, where the machine has a backlight |
+| Volume, Mute | a slider and a switch for the default output |
+| Displays, sound devices, Wi-Fi, Bluetooth | buttons that open those tools and menus |
+| About | system, kernel, memory, free disk |
 
 Defaults: tap to click and natural scrolling on; the session locks after 5 minutes idle
 and the screen turns off 30 seconds later. Suspend locks first.
@@ -123,15 +139,16 @@ More pictures are in [docs/screenshots](docs/screenshots).
 ```
 config.sh            site settings
 install.sh           root part: packages, services, files under /etc
+uninstall.sh         removes what install.sh created, restores what it replaced
 user.sh              user part: files under ~/.config
 packages/            one list per layer; hw-<name>.list per machine; never.list
 system/              files for /etc, mirroring their paths
 home/                templates for ~, mirroring their paths
 theme/palette.sh     the palette and fonts: the only place a colour is written
 theme/render.sh      renders home/ templates and the window buttons from the palette
-bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, vola-settings, idle-lock, launcher, appimage-sync, measure.sh, verify.sh
+bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, launcher, appimage-sync, measure.sh, verify.sh
 icons/whitesur.sh    fetches and packs the WhiteSur icon theme (see Icons)
-src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the bar and the desktop background, one C program; vola-apps.c: the application grid; build.sh compiles them
+src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the bar and the desktop background, one C program; vola-settings.c: the Settings window (GTK 3); vola-apps.c: the application grid; build.sh compiles them
 test.sh              self-checks that need no Alpine system
 vm/                  the QEMU test VM (see below)
 docs/DECISIONS.md    deviations from the design and their reasons
