@@ -22,22 +22,97 @@ More in [docs/screenshots](docs/screenshots).
 
 ## Install
 
-Needs Alpine Linux 3.24 on x86_64, installed to disk (`setup-alpine`, mode `sys`), with the `community`
-repository enabled, a login user, and network for the first run. It was only tested on a fresh install:
-`install.sh` stops, with nothing changed, when a package of `packages/never.list` (elogind, polkit,
-NetworkManager, pulseaudio, a display manager and others) is installed or would be pulled in.
-`sh uninstall.sh` (as root; `--dry-run` first) takes the files off again: what `install.sh` created is removed
-and what it replaced comes back from the backup. Packages, services and your home directory stay; it prints what is left.
+### Before you start
 
-Get the repository onto the machine (`apk add git`, then `git clone https://github.com/stevenrezzonico/vola`), then:
+- Alpine Linux 3.24 on x86_64, installed to disk: `setup-alpine`, disk mode `sys`.
+- The `community` repository enabled: the line ending in `/community` in `/etc/apk/repositories` has no `#` in front.
+- A normal login user. `setup-alpine` offers to make one; otherwise `adduser <name>` as root.
+- A network connection during the install.
+- None of the packages in `packages/never.list` (elogind, polkit, NetworkManager, pulseaudio, a display manager
+  and others). `install.sh` stops with nothing changed when one is installed or would be pulled in.
 
-1. Edit `config.sh`: login user, keyboard layout, hardware list, Wi-Fi interface, battery name.
-2. As root: `sh install.sh --dry-run` to see what would happen, then `sh install.sh`.
-3. Reboot. Log in on tty1 as the login user. The desktop starts there once `user.sh` has run; other ttys stay plain shells.
-4. As the login user: `sh user.sh`, then log out and in again.
+Vola was only tested on a fresh Alpine install in a virtual machine.
 
-Both scripts are safe to re-run. `install.sh` copies every file it replaces to
-`/var/backups/vola/<timestamp>/`; `user.sh` copies to `~/.vola-backup/<timestamp>/`.
+### Steps
+
+1. Log in as root and get the repository. Keep the folder afterwards: Settings uses it.
+
+   ```
+   apk add git
+   git clone https://github.com/stevenrezzonico/vola /opt/vola
+   cd /opt/vola
+   ```
+
+2. Edit `config.sh` (`vi config.sh`). At least set `user_name` to your login user.
+
+   | Setting | Meaning |
+   |---|---|
+   | `user_name` | The login user. It must exist. |
+   | `kb_layout` | Keyboard layout, for example `us`, `de`, `ch`. |
+   | `hardware` | `vm` in a virtual machine. On a real machine: copy `packages/hw-vm.list` to `packages/hw-<name>.list`, add what its comments say (VA-API driver, microcode, firmware), and set `hardware=<name>`. |
+   | `wifi_if` | The Wi-Fi interface the bar shows, usually `wlan0`. |
+   | `battery` | The battery's name under `/sys/class/power_supply`, usually `BAT0`. |
+
+3. See what the install would do. This changes nothing.
+
+   ```
+   sh install.sh --dry-run
+   ```
+
+4. Install. The first run takes a few minutes: it compiles Vola's four programs and then removes the build packages again.
+
+   ```
+   sh install.sh
+   ```
+
+5. Restart.
+
+   ```
+   reboot
+   ```
+
+6. Log in on the first console (tty1) as your login user and set up the home directory.
+
+   ```
+   sh /opt/vola/user.sh
+   ```
+
+7. Log out and in again on tty1. The desktop starts.
+
+   ```
+   exit
+   ```
+
+The desktop starts only on tty1; the other consoles (Ctrl+Alt+F2 and so on) stay plain shells, which is the way
+out of a broken session.
+
+### Update
+
+```
+cd /opt/vola
+git pull
+sh install.sh
+```
+
+Then, as the login user, `sh /opt/vola/user.sh`, and log out and in. Both scripts are safe to run again: they
+change only what differs.
+
+### Backups and uninstall
+
+`install.sh` copies every file it replaces to `/var/backups/vola/<timestamp>/`; `user.sh` copies to
+`~/.vola-backup/<timestamp>/`.
+
+To take Vola off again, as root:
+
+```
+sh /opt/vola/uninstall.sh --dry-run
+sh /opt/vola/uninstall.sh
+```
+
+It removes the files `install.sh` created and puts back the ones it replaced. Packages, services and your home
+directory stay; the script prints what is left and the commands for it.
+
+### First things to know
 
 Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station wlan0 scan`, then
 `iwctl station wlan0 connect <network>`; `bluetoothctl`. USB sticks mount under `/media/<name>`; unmount with
