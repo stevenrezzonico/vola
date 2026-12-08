@@ -29,7 +29,7 @@ list() { sed 's/#.*//' "$@" | tr -s ' \t' '\n\n' | sed '/^$/d'; }
 
 [ -f /etc/alpine-release ] || die "this is not Alpine Linux"
 [ -n "$dry" ] || [ "$(id -u)" -eq 0 ] || die "run as root, or use --dry-run"
-id "$user_name" >/dev/null 2>&1 || die "user '$user_name' does not exist; set user_name in config.sh"
+id "$user_name" >/dev/null 2>&1 || die "no login user '$user_name'; make one with adduser, or set user_name in /etc/vola.conf"
 
 # --- repositories: stable main and community only ---------------------------
 repos=$(grep -v '^#' /etc/apk/repositories)
@@ -40,7 +40,7 @@ apk info -e -q linux-lts || echo "warning: linux-lts is not installed; the desig
 # --- packages ---------------------------------------------------------------
 say "packages"
 hw=$here/packages/hw-$hardware.list
-[ -f "$hw" ] || die "no $hw; set hardware in config.sh"
+[ -f "$hw" ] || die "no $hw; set hardware in /etc/vola.conf"
 lists=$hw
 for f in "$here"/packages/*.list; do
 	case ${f##*/} in hw-* | never.list) ;; *) lists="$lists $f" ;; esac

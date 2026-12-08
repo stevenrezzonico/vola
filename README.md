@@ -4,7 +4,7 @@ A very light Wayland desktop to install on top of Alpine Linux (x86_64): a small
 and an application grid of its own, with foot, fuzzel, mako, pipewire and iwd.
 No display manager, no elogind, no polkit, no NetworkManager.
 
-It is a set of package lists, configuration and three scripts, `install.sh`, `user.sh` and `uninstall.sh`; there is no
+It is a set of package lists, configuration and four scripts, `setup.sh` (the whole install in one command), `install.sh`, `user.sh` and `uninstall.sh`; there is no
 installer ISO. Alpine is the only system it runs on for now. It is developed and tested in a QEMU
 virtual machine and has not yet run on real hardware. Vola was called Cervino until 8 December 2026.
 Differences from the design document are in [docs/DECISIONS.md](docs/DECISIONS.md).
@@ -22,84 +22,46 @@ More in [docs/screenshots](docs/screenshots).
 
 ## Install
 
-### Before you start
+On a fresh Alpine Linux 3.24 (x86_64, installed to disk with `setup-alpine`, disk mode `sys`), log in as root
+and run this one command. The machine needs a network connection.
 
-- Alpine Linux 3.24 on x86_64, installed to disk: `setup-alpine`, disk mode `sys`.
-- The `community` repository enabled: the line ending in `/community` in `/etc/apk/repositories` has no `#` in front.
-- A normal login user. `setup-alpine` offers to make one; otherwise `adduser <name>` as root.
-- A network connection during the install.
-- None of the packages in `packages/never.list` (elogind, polkit, NetworkManager, pulseaudio, a display manager
-  and others). `install.sh` stops with nothing changed when one is installed or would be pulled in.
+```
+wget -qO- https://raw.githubusercontent.com/stevenrezzonico/vola/main/setup.sh | sh
+```
 
-Vola was only tested on a fresh Alpine install in a virtual machine.
+When it has finished, type `reboot` and log in on the first console as your login user. The desktop starts.
 
-### Steps
+There is no file to edit. The command (`setup.sh`):
 
-1. Log in as root and get the repository. Keep the folder afterwards: Settings uses it.
+- enables Alpine's `community` repository, if it is off;
+- makes a login user named `vola`, if the system has no ordinary user, and asks for its password
+  (another name: end the command with `| sh -s <name>`);
+- fetches Vola to `/opt/vola` (keep that folder: Settings uses it);
+- runs `install.sh` (packages, services, files under `/etc` and `/usr/local`; a few minutes, because it
+  compiles Vola's four programs) and `user.sh` (the login user's home directory).
 
-   ```
-   apk add git
-   git clone https://github.com/stevenrezzonico/vola /opt/vola
-   cd /opt/vola
-   ```
+The settings are read from the machine: the login user is the first ordinary account, the keyboard layout
+comes from the console keymap, the Wi-Fi interface and the battery are the first ones found. To set one by
+hand, write it in `/etc/vola.conf` (the names are in `config.sh`), for example `kb_layout=de`.
 
-2. Edit `config.sh` (`vi config.sh`). At least set `user_name` to your login user.
+`install.sh` stops with nothing changed when a package of `packages/never.list` (elogind, polkit,
+NetworkManager, pulseaudio, a display manager and others) is installed or would be pulled in.
+Vola was only tested on a fresh Alpine install in a virtual machine. On a real machine, copy
+`packages/hw-vm.list` to `packages/hw-<name>.list`, add what its comments say (VA-API driver, microcode,
+firmware), and write `hardware=<name>` in `/etc/vola.conf`.
 
-   | Setting | Meaning |
-   |---|---|
-   | `user_name` | The login user. It must exist. |
-   | `kb_layout` | Keyboard layout, for example `us`, `de`, `ch`. |
-   | `hardware` | `vm` in a virtual machine. On a real machine: copy `packages/hw-vm.list` to `packages/hw-<name>.list`, add what its comments say (VA-API driver, microcode, firmware), and set `hardware=<name>`. |
-   | `wifi_if` | The Wi-Fi interface the bar shows, usually `wlan0`. |
-   | `battery` | The battery's name under `/sys/class/power_supply`, usually `BAT0`. |
-
-3. See what the install would do. This changes nothing.
-
-   ```
-   sh install.sh --dry-run
-   ```
-
-4. Install. The first run takes a few minutes: it compiles Vola's four programs and then removes the build packages again.
-
-   ```
-   sh install.sh
-   ```
-
-5. Restart.
-
-   ```
-   reboot
-   ```
-
-6. Log in on the first console (tty1) as your login user and set up the home directory.
-
-   ```
-   sh /opt/vola/user.sh
-   ```
-
-7. Log out and in again on tty1. The desktop starts.
-
-   ```
-   exit
-   ```
-
-The desktop starts only on tty1; the other consoles (Ctrl+Alt+F2 and so on) stay plain shells, which is the way
-out of a broken session.
+The desktop starts only on the first console (tty1); the others (Ctrl+Alt+F2 and so on) stay plain shells,
+which is the way out of a broken session.
 
 ### Update
 
-```
-cd /opt/vola
-git stash
-git pull
-git stash pop
-sh install.sh
-```
+Run the same command again. It updates `/opt/vola` and changes only what differs. Then log out and in.
 
-`git stash` and `git stash pop` carry your edits of `config.sh` over the update.
+### By hand
 
-Then, as the login user, `sh /opt/vola/user.sh`, and log out and in. Both scripts are safe to run again: they
-change only what differs.
+The same in single steps, as root: `sh /opt/vola/install.sh --dry-run` prints what the install would do and
+changes nothing; `sh /opt/vola/install.sh` installs. As the login user: `sh /opt/vola/user.sh`.
+All three scripts are safe to run again.
 
 ### Backups and uninstall
 
@@ -217,6 +179,7 @@ More pictures are in [docs/screenshots](docs/screenshots).
 
 ```
 config.sh            site settings
+setup.sh             the whole install in one command: repository, user, fetch, install.sh, user.sh
 install.sh           root part: packages, services, files under /etc
 uninstall.sh         removes what install.sh created, restores what it replaced
 user.sh              user part: files under ~/.config
