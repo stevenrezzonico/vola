@@ -23,19 +23,20 @@ More in [docs/screenshots](docs/screenshots).
 ## Install
 
 On a fresh Alpine Linux 3.24 (x86_64, installed to disk with `setup-alpine`, disk mode `sys`), log in as root
-and run this one command. The machine needs a network connection.
+(or type `su -` as another user) and run these two commands. The machine needs a network connection.
 
 ```
-wget -qO- https://raw.githubusercontent.com/stevenrezzonico/vola/main/setup.sh | sh
+wget https://raw.githubusercontent.com/stevenrezzonico/vola/main/setup.sh
+sh setup.sh
 ```
 
 When it has finished, type `reboot` and log in on the first console as your login user. The desktop starts.
 
-There is no file to edit. The command (`setup.sh`):
+There is no file to edit. `setup.sh`:
 
 - enables Alpine's `community` repository, if it is off;
 - makes a login user named `vola`, if the system has no ordinary user, and asks for its password
-  (another name: end the command with `| sh -s <name>`);
+  (another name: `sh setup.sh <name>`);
 - fetches Vola to `/opt/vola` (keep that folder: Settings uses it);
 - runs `install.sh` (packages, services, files under `/etc` and `/usr/local`; a few minutes, because it
   compiles Vola's four programs) and `user.sh` (the login user's home directory).
@@ -55,7 +56,7 @@ which is the way out of a broken session.
 
 ### Update
 
-Run the same command again. It updates `/opt/vola` and changes only what differs. Then log out and in.
+Run `sh /opt/vola/setup.sh` as root. It updates `/opt/vola` and changes only what differs. Then log out and in.
 
 ### By hand
 

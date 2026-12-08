@@ -1,7 +1,8 @@
 #!/bin/sh
-# The whole install in one command, on a fresh Alpine Linux, as root:
+# The whole install in one script, on a fresh Alpine Linux, as root:
 #
-#   wget -qO- https://raw.githubusercontent.com/stevenrezzonico/vola/main/setup.sh | sh
+#   wget https://raw.githubusercontent.com/stevenrezzonico/vola/main/setup.sh
+#   sh setup.sh
 #
 # It enables the community repository, makes a login user if there is none (it asks for
 # the name's password), fetches Vola to /opt/vola, and runs install.sh and user.sh.
