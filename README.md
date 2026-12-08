@@ -4,7 +4,7 @@ A very light Wayland desktop to install on top of Alpine Linux (x86_64): a small
 and an application grid of its own, with foot, fuzzel, mako, pipewire and iwd.
 No display manager, no elogind, no polkit, no NetworkManager.
 
-It is a set of package lists, configuration and two scripts, `install.sh` and `user.sh`; there is no
+It is a set of package lists, configuration and three scripts, `install.sh`, `user.sh` and `uninstall.sh`; there is no
 installer ISO. Alpine is the only system it runs on for now. It is developed and tested in a QEMU
 virtual machine and has not yet run on real hardware. Vola was called Cervino until 8 December 2026.
 Differences from the design document are in [docs/DECISIONS.md](docs/DECISIONS.md).
@@ -90,9 +90,13 @@ out of a broken session.
 
 ```
 cd /opt/vola
+git stash
 git pull
+git stash pop
 sh install.sh
 ```
+
+`git stash` and `git stash pop` carry your edits of `config.sh` over the update.
 
 Then, as the login user, `sh /opt/vola/user.sh`, and log out and in. Both scripts are safe to run again: they
 change only what differs.
