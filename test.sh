@@ -6,7 +6,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 
-for f in install.sh user.sh config.sh theme/*.sh icons/*.sh bin/* vm/*.sh home/.profile system/etc/zzz.d/suspend/*; do
+for f in install.sh uninstall.sh user.sh config.sh theme/*.sh icons/*.sh bin/* vm/*.sh home/.profile system/etc/zzz.d/suspend/*; do
 	sh -n "$f" || fail "syntax: $f"
 done
 

@@ -4,7 +4,8 @@
 [ -n "${XDG_RUNTIME_DIR:-}" ] || { XDG_RUNTIME_DIR=$(mkrundir) && export XDG_RUNTIME_DIR; }
 
 # tty1 only: other ttys stay plain shells, which is also the way out of a broken session.
-if [ "$(tty)" = /dev/tty1 ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+# Without the compositor (uninstall.sh was run) tty1 is a plain shell too.
+if [ "$(tty)" = /dev/tty1 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && command -v vola-wm >/dev/null; then
 	# The keyboard layout and what GTK must not start. vola-wm runs autostart when it is
 	# up and shutdown when it ends.
 	set -a

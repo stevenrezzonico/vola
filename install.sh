@@ -91,6 +91,8 @@ place() {
 		run cp -p "$1" "$backup$1"
 	else
 		echo "create $1"
+		# uninstall.sh removes what is listed here and restores everything else from a backup.
+		[ -n "$dry" ] || { mkdir -p "${backup%/*}" && echo "$1" >>"${backup%/*}/created"; }
 	fi
 	[ -n "$dry" ] || install -D -m "$2" -o root -g root "$tmp" "$1"
 }

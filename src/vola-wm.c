@@ -85,6 +85,7 @@ struct bind {
 	uint32_t mods;
 	xkb_keysym_t sym;
 	char action[256]; /* "@close" and the like, or a shell command */
+	bool repeat; /* "bindr": runs again and again while the key is held (volume, brightness) */
 };
 
 static struct {
@@ -327,7 +328,7 @@ static void load_config(void)
 			cfg.tap = !strcmp(value, "yes");
 		else if (!strcmp(line, "natural"))
 			cfg.natural = !strcmp(value, "yes");
-		else if (!strcmp(line, "bind") && cfg.nbinds < MAX_BINDS) {
+		else if ((!strcmp(line, "bind") || !strcmp(line, "bindr")) && cfg.nbinds < MAX_BINDS) {
 			char *action = strchr(value, ' ');
 			if (!action)
 				continue;
@@ -335,6 +336,7 @@ static void load_config(void)
 			struct bind *b = &cfg.binds[cfg.nbinds];
 			if (parse_keys(value, b)) {
 				snprintf(b->action, sizeof b->action, "%s", action);
+				b->repeat = line[4] == 'r';
 				cfg.nbinds++;
 			} else {
 				wlr_log(WLR_ERROR, "wm.conf: no such key: %s", value);
@@ -1556,12 +1558,28 @@ static void key_modifiers(struct wl_listener *listener, void *data)
 		cycle_end();
 }
 
+/* A "bindr" binding whose key is still down: its action runs again, about eight times a second. */
+static struct wl_event_source *repeat_timer;
+static char repeat_action[256];
+
+static int repeat_fire(void *data)
+{
+	if (!repeat_action[0] || locked)
+		return 0;
+	run_action(repeat_action);
+	wl_event_source_timer_update(repeat_timer, 120);
+	return 0;
+}
+
 static void key_press(struct wl_listener *listener, void *data)
 {
 	struct keyboard *k = wl_container_of(listener, k, key);
 	struct wlr_keyboard_key_event *e = data;
 	wlr_idle_notifier_v1_notify_activity(idle, seat);
 	bool handled = false;
+	repeat_action[0] = 0; /* any key, down or up, ends a repeat */
+	if (repeat_timer)
+		wl_event_source_timer_update(repeat_timer, 0);
 	if (e->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 		uint32_t code = e->keycode + 8, mods = wlr_keyboard_get_modifiers(k->wlr) & MOD_MASK;
 		const xkb_keysym_t *syms, *plain;
@@ -1581,6 +1599,12 @@ static void key_press(struct wl_listener *listener, void *data)
 				if (xkb_keysym_to_lower(i < n ? syms[i] : plain[i - n]) == cfg.binds[b].sym) {
 					run_action(cfg.binds[b].action);
 					handled = true;
+					if (cfg.binds[b].repeat) {
+						if (!repeat_timer)
+							repeat_timer = wl_event_loop_add_timer(wl_display_get_event_loop(display), repeat_fire, NULL);
+						snprintf(repeat_action, sizeof repeat_action, "%s", cfg.binds[b].action);
+						wl_event_source_timer_update(repeat_timer, 400);
+					}
 				}
 		}
 	}

@@ -22,7 +22,7 @@ jobs:
       - name: shellcheck
         run: |
           apk add -q shellcheck
-          shellcheck -s sh -S error install.sh user.sh test.sh theme/*.sh bin/* vm/*.sh home/.profile src/build.sh icons/whitesur.sh
+          shellcheck -s sh -S error install.sh uninstall.sh user.sh test.sh theme/*.sh bin/* vm/*.sh home/.profile src/build.sh icons/whitesur.sh
       - name: Compile
         run: |
           apk add -q $(sed 's/#.*//' src/build.list)
