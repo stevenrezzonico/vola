@@ -1452,8 +1452,8 @@ static void menu_fill(int title, struct level *l)
 		item_run(l, "Lock Screen", "swaylock -f && wlopm --off \\* && sleep 1 && wlopm --on \\*");
 		snprintf(l->items[l->n - 1].shortcut, sizeof l->items[0].shortcut, "Super+L");
 		item_run(l, "Sleep", "doas zzz");
-		item_run(l, "Restart…", "doas reboot");
-		item_run(l, "Shut Down…", "doas poweroff");
+		item_run(l, "Restart", "doas reboot");
+		item_run(l, "Shut Down", "doas poweroff");
 		item_sep(l);
 		item_run(l, "Log Out", "pkill -x vola-wm");
 	} else if (title >= 2 && titles_dbus) {

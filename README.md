@@ -145,7 +145,7 @@ A menu opens where the pointer is. A click anywhere outside a menu closes it. Th
 in four steps, the battery icon the charge in ten, and the Bluetooth icon is bright while a device is
 connected. The part under the pointer is highlighted.
 
-Settings is a window (`vola-settings`, GTK 3; Super+I, the launcher or the desktop menu) with a page per
+Settings is a window (`vola-settings`, GTK 3; Super+I, System Settings in the Vola menu, or the dock) with a page per
 subject. It runs only while it is open. A change takes effect at once, and each setting is one small file
 in `~/.config/vola`:
 
@@ -232,16 +232,16 @@ applications of `packages/apps.list` (`sh vm/accept.sh`). `bin/measure.sh` runs 
 
 ```
 == idle memory (free -m, 'used'; target about 143 MB, acceptable 120-175)
-152 MB used of 1972 MB
+150 MB used of 1972 MB
 
 == resident processes, kernel threads excluded (target about 24)
 26
 acpid bluetoothd crond dbus-daemonx2 dbus-run-sessio gettyx2 init iwd login ntpd pipewire pipewire-pulse seatd sh sshd sshd-sessionx2 swayidle syslogd udevd udhcpc vola-bar vola-wm wireplumber
 
 == ten largest processes by PSS
-  133.2 MB  vola-wm
-   10.0 MB  wireplumber
-    6.6 MB  vola-bar
+  134.6 MB  vola-wm
+   10.1 MB  wireplumber
+    7.5 MB  vola-bar
     3.7 MB  pipewire
     2.3 MB  sshd-session
     2.2 MB  pipewire-pulse
@@ -252,15 +252,15 @@ acpid bluetoothd crond dbus-daemonx2 dbus-run-sessio gettyx2 init iwd login ntpd
 
 == vola-wm by mapped file, 1 MB and above
    62.9 MB  /usr/lib/libLLVM.so.22.1
-   47.2 MB  (not a file)
+   48.6 MB  (not a file)
    12.4 MB  /usr/lib/libgallium-26.1.6.so
     1.9 MB  /usr/lib/libstdc++.so.6.0.34
     1.1 MB  /usr/lib/libwlroots-0.20.so
 
 == disk used by the system (target 1.1-1.4 GB)
-/: 1258 MB
+/: 1257 MB
 /boot: 39 MB
-total: 1297 MB
+total: 1296 MB
 
 == never-install packages
 none present
@@ -271,16 +271,16 @@ smallest wlroots compositor there is, 122 MB: what is left is the software rende
 
 How to read it:
 
-- **Memory.** Of `vola-wm`'s 133 MB, 75 MB are LLVM and Mesa's software OpenGL (llvmpipe), because the
+- **Memory.** Of `vola-wm`'s 135 MB, 75 MB are LLVM and Mesa's software OpenGL (llvmpipe), because the
   VM has no GPU. A laptop GPU driver will give another figure; measure it there. The idle total
   differs between boots of one install (145 to 180 MB seen); within one boot it does not move. The
   cause is not found, and it is in no process.
-- **Bar and background.** `vola-bar` (6.5 MB) stands in for yambar and swaybg (8.2 and 2.7 MB).
+- **Bar and background.** `vola-bar` (7.5 MB: menu bar, dock, menus and background; it was 6.6 MB before the dock and the D-Bus menus) stands in for yambar and swaybg (8.2 and 2.7 MB).
   A background picture adds about 5 MB to the compositor at 1280x800 (measured with labwc); the plain colour adds nothing.
 - **wireplumber** runs without its libcamera monitor: 10 MB in place of 37.3 MB.
 - **Processes.** 26 counted. `sshd`, two `sshd-session` and one `sh` belong to the measurement, which
   comes in over SSH; `udhcpc` is the VM's wired network. That leaves 21 for the desktop itself.
-- **Disk.** 1297 MB with the applications and the firmware the VM asks for; a laptop's hardware
+- **Disk.** 1296 MB with the applications and the firmware the VM asks for; a laptop's hardware
   list will change it.
 - `bin/verify.sh` in the VM: 14 checks pass. Brightness and VA-API fail (no such hardware);
   Wi-Fi fails too: the VM has no Wi-Fi network to join.
