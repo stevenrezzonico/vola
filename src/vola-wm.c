@@ -74,6 +74,7 @@
 #include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
+#include "appmenu-protocol.h"
 
 /* Logical pixels. The title bar: 12 px circles at a 20 px pitch, as the labwc theme had. */
 enum { TITLE_H = 28, BORDER = 1, GRIP = 6, BUTTON = 20, DOT = 6, MAX_BINDS = 64, MAX_DEVICES = 16 };
@@ -200,6 +201,7 @@ static const char *config_path;
 static void arrange(struct output *o);
 static void update_focus(void);
 static void view_place(struct view *v);
+static void menu_publish(void);
 
 /* --- small things ----------------------------------------------------------- */
 
@@ -569,6 +571,105 @@ static void view_set_active(struct view *v, bool active)
 	wlr_xdg_toplevel_set_activated(v->toplevel, active);
 	wlr_foreign_toplevel_handle_v1_set_activated(v->handle, active);
 	view_decorate(v, false);
+	menu_publish();
+}
+
+/* --- application menus ------------------------------------------------------ */
+
+/* An application may say where its menu is on D-Bus (the appmenu protocol; Firefox and Qt
+ * do). The bar shows the focused window's menu, so that window's address is kept in the
+ * file $XDG_RUNTIME_DIR/vola-menu, "service path" or an empty line, which the bar watches. */
+struct appmenu {
+	struct wl_list link;
+	struct wlr_surface *surface; /* NULL once the surface is gone */
+	struct wl_listener surface_destroy;
+	char service[96], path[160];
+};
+static struct wl_list appmenus;
+
+static void menu_publish(void)
+{
+	static char last[280] = "?";
+	char now[280] = "\n";
+	struct view *v;
+	struct appmenu *m;
+	wl_list_for_each(v, &views, link) {
+		if (!v->active)
+			continue;
+		wl_list_for_each(m, &appmenus, link)
+			if (m->surface == v->toplevel->base->surface && m->service[0])
+				snprintf(now, sizeof now, "%s %s\n", m->service, m->path);
+		break;
+	}
+	const char *dir = getenv("XDG_RUNTIME_DIR");
+	if (!strcmp(now, last) || !dir)
+		return;
+	char file[256];
+	snprintf(file, sizeof file, "%s/vola-menu", dir);
+	FILE *f = fopen(file, "w");
+	if (!f)
+		return;
+	fputs(now, f);
+	fclose(f);
+	strcpy(last, now);
+}
+
+static void appmenu_set_address(struct wl_client *c, struct wl_resource *r, const char *service, const char *path)
+{
+	struct appmenu *m = wl_resource_get_user_data(r);
+	/* Both go into one line of a file: no blanks, no line breaks. */
+	if (strpbrk(service, " \n") || strpbrk(path, " \n"))
+		service = path = "";
+	snprintf(m->service, sizeof m->service, "%s", service);
+	snprintf(m->path, sizeof m->path, "%s", path);
+	menu_publish();
+}
+static void appmenu_release(struct wl_client *c, struct wl_resource *r)
+{
+	wl_resource_destroy(r);
+}
+static const struct org_kde_kwin_appmenu_interface appmenu_impl = {appmenu_set_address, appmenu_release};
+
+static void appmenu_gone(struct wl_resource *r)
+{
+	struct appmenu *m = wl_resource_get_user_data(r);
+	wl_list_remove(&m->link);
+	wl_list_remove(&m->surface_destroy.link);
+	free(m);
+	menu_publish();
+}
+static void appmenu_surface_destroy(struct wl_listener *listener, void *data)
+{
+	struct appmenu *m = wl_container_of(listener, m, surface_destroy);
+	m->surface = NULL;
+	wl_list_remove(&m->surface_destroy.link);
+	wl_list_init(&m->surface_destroy.link);
+}
+
+static void appmenu_create(struct wl_client *c, struct wl_resource *manager, uint32_t id, struct wl_resource *surface)
+{
+	struct appmenu *m = calloc(1, sizeof *m);
+	struct wl_resource *r = wl_resource_create(c, &org_kde_kwin_appmenu_interface, wl_resource_get_version(manager), id);
+	if (!m || !r) {
+		free(m);
+		wl_client_post_no_memory(c);
+		return;
+	}
+	m->surface = wlr_surface_from_resource(surface);
+	m->surface_destroy.notify = appmenu_surface_destroy;
+	wl_signal_add(&m->surface->events.destroy, &m->surface_destroy);
+	wl_list_insert(&appmenus, &m->link);
+	wl_resource_set_implementation(r, &appmenu_impl, m, appmenu_gone);
+}
+static const struct org_kde_kwin_appmenu_manager_interface appmenu_manager_impl = {appmenu_create, appmenu_release};
+
+static void appmenu_bind(struct wl_client *c, void *data, uint32_t version, uint32_t id)
+{
+	struct wl_resource *r = wl_resource_create(c, &org_kde_kwin_appmenu_manager_interface, (int)version, id);
+	if (r)
+		wl_resource_set_implementation(r, &appmenu_manager_impl, NULL, NULL);
+	else
+		wl_client_post_no_memory(c);
 }
 
 /* Bring a window to the front and give it the keyboard. */
@@ -724,6 +825,7 @@ static void view_unmap(struct wl_listener *listener, void *data)
 		last_title_view = NULL;
 	v->mapped = false;
 	v->active = false;
+	menu_publish();
 	wl_list_remove(&v->link);
 	wl_list_init(&v->link);
 	wlr_scene_node_set_enabled(&v->frame->node, false);
@@ -1929,6 +2031,7 @@ int main(int argc, char **argv)
 	wl_list_init(&outputs);
 	wl_list_init(&views);
 	wl_list_init(&keyboards);
+	wl_list_init(&appmenus);
 	wlr_compositor_create(display, 6, renderer);
 	wlr_subcompositor_create(display);
 	wlr_data_device_manager_create(display);
@@ -1974,6 +2077,8 @@ int main(int argc, char **argv)
 	wlr_server_decoration_manager_set_default_mode(wlr_server_decoration_manager_create(display),
 		WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
 	foreign = wlr_foreign_toplevel_manager_v1_create(display);
+	wl_global_create(display, &org_kde_kwin_appmenu_manager_interface, 2, NULL, appmenu_bind);
+	menu_publish(); /* the file exists before the bar starts and looks for it */
 	ON(&wlr_session_lock_manager_v1_create(display)->events.new_lock, new_lock);
 	idle = wlr_idle_notifier_v1_create(display);
 	idle_inhibit = wlr_idle_inhibit_v1_create(display);

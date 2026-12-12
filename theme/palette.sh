@@ -18,8 +18,8 @@ term_bg=$bg       # terminal background: the desktop colour when dark, white whe
 
 # Settings (src/vola-settings.c, bin/theme-toggle) write these files and run user.sh again.
 _conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola
-bar_location=bottom  # or top
-[ "$(cat "$_conf/bar" 2>/dev/null)" != top ] || bar_location=top
+dock_size=48  # the dock's icons, in pixels
+case $(cat "$_conf/docksize" 2>/dev/null) in 40) dock_size=40 ;; 64) dock_size=64 ;; esac
 pointer_speed=0   # -1 slowest to 1 fastest
 case $(cat "$_conf/pointer" 2>/dev/null) in -1) pointer_speed=-1 ;; -0.5) pointer_speed=-0.5 ;; 0.5) pointer_speed=0.5 ;; 1) pointer_speed=1 ;; esac
 if [ "$(cat "$_conf/mode" 2>/dev/null)" != dark ]; then
@@ -64,9 +64,9 @@ esac
 clock_time=%H:%M
 [ "$(cat "$_conf/clock" 2>/dev/null)" != 12 ] || clock_time="%I:%M %p"
 case $(cat "$_conf/date" 2>/dev/null) in
-mdy) clock_date=%m/%d/%Y ;;
+mdy) clock_date="%a %b %e" ;;
 iso) clock_date=%Y-%m-%d ;;
-*) clock_date=%d/%m/%Y ;;
+*) clock_date="%a %e %b" ;;
 esac
 
 # Touchpad: both on unless the setting's file says "no".
@@ -104,7 +104,7 @@ br_magenta=$(mix $magenta $text 30)
 br_cyan=$(mix $cyan $text 30)
 
 # Every name a template may use as @name@.
-tokens="bg surface border text muted accent ok warn critical on_accent gtk_dark term_bg bar_location pointer_speed
+tokens="bg surface border text muted accent ok warn critical on_accent gtk_dark term_bg dock_size pointer_speed
 	font_ui font_ui_size font_mono font_mono_size font_icons icon_theme radius pad
 	clock_time clock_date touchpad_tap touchpad_natural mako_hide
 	dim magenta cyan br_red br_green br_yellow br_blue br_magenta br_cyan"

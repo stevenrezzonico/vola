@@ -6,13 +6,11 @@ set -eu
 conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola
 src=$(cat "$conf/source") || { notify-send "Theme" "Run user.sh once first."; exit 1; }
 
-# "theme-toggle bar" moves the bar between the top and the bottom edge instead.
 # "theme-toggle apply" switches nothing: it puts changed settings into effect.
 case ${1:-mode} in
 mode) file=mode other=dark ;;
-bar) file=bar other=top ;;
 apply) file= ;;
-*) echo "usage: theme-toggle [bar|apply]" >&2; exit 2 ;;
+*) echo "usage: theme-toggle [apply]" >&2; exit 2 ;;
 esac
 # The file holds the non-default value, or does not exist. An older install may hold what
 # is the default now (light, bottom): that counts as the default.
@@ -22,6 +20,8 @@ if [ -z "$file" ]; then :; elif [ "$(cat "$conf/$file" 2>/dev/null)" = "$other" 
 VOLA_BACKUP=settings sh "$src/user.sh" >/dev/null
 
 pkill -HUP -x vola-wm || true # reads wm.conf again
+# The dock's icons were drawn for the other icon theme (src/vola-apps.c, --dock).
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/vola/dock"
 pkill -x vola-bar || true
 vola-bar >/dev/null 2>&1 &
 # pidof, not "pgrep -x": busybox compares that with argv[0], and D-Bus starts /usr/bin/mako.

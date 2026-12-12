@@ -1,7 +1,7 @@
 # Vola
 
-A very light Wayland desktop to install on top of Alpine Linux (x86_64): a small compositor, a small bar
-and an application grid of its own, with foot, fuzzel, mako, pipewire and iwd.
+A very light Wayland desktop to install on top of Alpine Linux (x86_64): a small compositor, a macOS-style menu bar
+and dock, and an application grid of its own, with foot, fuzzel, mako, pipewire and iwd.
 No display manager, no elogind, no polkit, no NetworkManager.
 
 It is a set of package lists, configuration and four scripts, `setup.sh` (the whole install in one command), `install.sh`, `user.sh` and `uninstall.sh`; there is no
@@ -9,13 +9,13 @@ installer ISO. Alpine is the only system it runs on for now. It is developed and
 virtual machine and has not yet run on real hardware. Vola was called Cervino until 8 December 2026.
 Differences from the design document are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
-![Desktop with a file manager and a terminal](docs/screenshots/40-wm-light.png)
+![Desktop with the menu bar, the dock, a file manager and a terminal](docs/screenshots/60-macos-light.png)
 
 | | |
 |---|---|
 | ![Application grid](docs/screenshots/38-apps.png) Application grid | ![Settings window](docs/screenshots/50-settings.png) Settings |
-| ![Dark mode](docs/screenshots/41-wm-dark.png) Dark mode | ![Launcher](docs/screenshots/31-start-menu.png) Launcher |
-| ![Application icons in the file manager](docs/screenshots/36-icons.png) WhiteSur icons | ![The menu of a right click on an application in the bar](docs/screenshots/51-bar-menu.png) Right click on the bar |
+| ![Dark mode, with the menu of a dock icon](docs/screenshots/61-macos-dark.png) Dark mode, and a dock icon's menu | ![Launcher](docs/screenshots/31-start-menu.png) Launcher |
+| ![Application icons in the file manager](docs/screenshots/36-icons.png) WhiteSur icons | ![Firefox's File menu in the menu bar](docs/screenshots/62-menu-firefox.png) Firefox's menus in the menu bar |
 | ![Green accent colour](docs/screenshots/34-accent-green.png) Accent colour, one of six | ![Background picker over a picture background](docs/screenshots/35-background.png) Background picture |
 
 More in [docs/screenshots](docs/screenshots).
@@ -90,7 +90,7 @@ Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station
 | Keys | Action |
 |---|---|
 | Super+Space | Launcher (fuzzel): type to filter, arrows or the wheel to move |
-| The button at the left of the bar | Every application as a grid of icons over the whole screen. Click one to start it; click beside them or press Esc to close. Arrows and Enter work too; the wheel or Page Down shows the next page |
+| The first icon of the dock | Every application as a grid of icons over the whole screen. Click one to start it; click beside them or press Esc to close. Arrows and Enter work too; the wheel or Page Down shows the next page |
 | Right click on the desktop | Menu: applications, web, files, terminal, settings, lock, suspend, log out, restart, power off |
 | Super+Return | Terminal (foot) |
 | Super+E | Files (pcmanfm) |
@@ -103,7 +103,7 @@ Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station
 | Super+Down | Minimize |
 | Super+F | Fullscreen, and back |
 | Drag a title bar; double click on it | Move the window; maximize, and back |
-| The three buttons of a title bar | Red closes, yellow minimizes (the bar's entry brings the window back), green maximizes |
+| The three buttons of a title bar | Red closes, yellow minimizes (the dock's icon brings the window back), green maximizes |
 | Drag a window's edge or corner | Resize |
 | Super and drag with the left button; with the right button | Move the window from anywhere in it; resize it by the nearest corner |
 | Print | Screenshot of the screen to `~/Pictures` |
@@ -113,18 +113,33 @@ Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station
 | Brightness up, down | `brightnessctl`, 5% steps; a held key keeps stepping |
 | Play/pause, next, previous | `playerctl` on the running player (mpv, Firefox) |
 
-The bar lists the open applications on the left, in the order they were opened, each with its icon and the
-title of its window; the focused one is underlined. Windows of one application share one item, which then
-also shows how many there are. The clock is at the far right: the date in numbers, then the time.
+The desktop is laid out like macOS. A menu bar is at the top: the Vola menu, the name of the focused
+application in bold, its menus, and at the right the status icons and the date and time. A dock is at the
+bottom, in the centre. Both are drawn by `vola-bar`, one process.
 
-| On the bar | Left click | Right click |
-|---|---|---|
-| The button at the left | Application grid | Desktop menu (applications, settings, lock, log out, power off) |
-| An application | Focus its window, or bring it back; on the focused one: minimize it, or go to the application's next window | Menu: its windows, New window, Minimize, Maximize, Close, Close all. A middle click closes the window |
-| Bluetooth | Menu of devices (connect, disconnect, pair, power) | The same |
-| Wi-Fi or network | Menu of networks (connect, passphrase, disconnect, forget, Wi-Fi off and on) | The same |
-| Volume | Mute; the wheel changes the volume | Menu of outputs and inputs |
-| Empty part | | Desktop menu |
+| Menu bar | Click |
+|---|---|
+| The Vola menu (the grid at the far left) | About This Computer, System Settings, Applications, Lock Screen, Sleep, Restart, Shut Down, Log Out |
+| The application's name | New Window, Hide, Quit |
+| The menus after it | The application's own menus if it publishes them (Firefox does: File, Edit, View, History, Bookmarks, Tools, Help, with their submenus). For the others: File (New Window, Close Window) and Window (Minimize, Zoom, the list of windows) |
+| Bluetooth | Menu of devices (connect, disconnect, pair, power) |
+| Wi-Fi or network | Menu of networks (connect, passphrase, disconnect, forget, Wi-Fi off and on) |
+| Volume | Mute; the wheel changes the volume; a right click opens the menu of outputs and inputs |
+
+With a menu open, move along the bar to open the next one. GTK 3 applications (Files, Mousepad, Settings)
+do not publish their menus on Wayland, so they keep the menu bar in their window and get File and Window
+in the bar.
+
+| Dock | Action |
+|---|---|
+| The first icon | Application grid |
+| Left click on an application | Start it, or bring its window forward; on the focused application: its next window |
+| Middle click | A new window |
+| Right click | Menu: its windows, New Window, Keep in Dock or Remove from Dock, Hide, Quit |
+
+A dot under an icon marks a running application; the name shows over the icon under the pointer. Running
+applications that are not kept in the dock are added at its right while they run. The kept ones are listed
+in `~/.config/vola/dock`, one application id per line (the name of its `.desktop` file).
 
 A menu opens where the pointer is. A click anywhere outside a menu closes it. The Wi-Fi icon shows the signal
 in four steps, the battery icon the charge in ten, and the Bluetooth icon is bright while a device is
@@ -140,8 +155,8 @@ in `~/.config/vola`:
 | Accent colour | blue, purple, pink, orange, green, graphite |
 | Background | plain colour, or a PNG or JPEG from `~/Pictures` (scaled to cover the screen) |
 | Font, Text size | Inter or Nimbus Sans (like Helvetica); small, normal, large |
-| Bar position | bottom, top |
-| 12-hour clock, Date | on or off; day/month/year, month/day/year, year-month-day |
+| Dock size | small, medium, large (icons of 40, 48, 64 pixels) |
+| 12-hour clock, Date | on or off; `Sat 12 Dec`, `Sat Dec 12`, `2026-12-12` |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
 | Do not disturb | notifications off (critical ones, such as low battery, still show) |
 | Pointer speed | five steps |
@@ -191,7 +206,7 @@ theme/palette.sh     the palette and fonts: the only place a colour is written
 theme/render.sh      renders home/ templates and the window buttons from the palette
 bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, launcher, appimage-sync, measure.sh, verify.sh
 icons/whitesur.sh    fetches and packs the WhiteSur icon theme (see Icons)
-src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the bar and the desktop background, one C program; vola-settings.c: the Settings window (GTK 3); vola-apps.c: the application grid; build.sh compiles them
+src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus and the desktop background, one C program; vola-settings.c: the Settings window (GTK 3); vola-apps.c: the application grid; build.sh compiles them
 test.sh              self-checks that need no Alpine system
 vm/                  the QEMU test VM (see below)
 docs/DECISIONS.md    deviations from the design and their reasons

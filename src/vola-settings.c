@@ -32,8 +32,8 @@ struct opt {
 static const char ACCENTS[] = "Blue\tblue\nPurple\tpurple\nPink\tpink\nOrange\torange\nGreen\tgreen\nGraphite\tgraphite";
 static const char FONTS[] = "Inter\tinter\nNimbus Sans (like Helvetica)\tnimbus";
 static const char SIZES[] = "Small\tsmall\nNormal\tnormal\nLarge\tlarge";
-static const char BARS[] = "Bottom\tbottom\nTop\ttop";
-static const char DATES[] = "Day/month/year\tdmy\nMonth/day/year\tmdy\nYear-month-day\tiso";
+static const char DOCKS[] = "Small\t40\nMedium\t48\nLarge\t64";
+static const char DATES[] = "Sat 12 Dec\tdmy\nSat Dec 12\tmdy\n2026-12-12\tiso";
 static const char SPEEDS[] = "Slowest\t-1\nSlow\t-0.5\nNormal\t0\nFast\t0.5\nFastest\t1";
 static const char LOCKS[] = "1 minute\t60\n2 minutes\t120\n5 minutes\t300\n10 minutes\t600\n30 minutes\t1800\n1 hour\t3600";
 static const char OFFS[] = "30 seconds after the lock\t30\n5 minutes after the lock\t300\n15 minutes after the lock\t900\nNever\tnever";
@@ -47,7 +47,7 @@ static const struct opt opts[] = {
 	{"Appearance", "Background", "wallpaper", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures */
 	{"Appearance", "Font", "font", "inter", CHOICE, false, FONTS, THEME},
 	{"Appearance", "Text size", "size", "normal", CHOICE, false, SIZES, THEME},
-	{"Desktop", "Bar position", "bar", "bottom", CHOICE, false, BARS, THEME},
+	{"Desktop", "Dock size", "docksize", "48", CHOICE, false, DOCKS, THEME},
 	{"Desktop", "12-hour clock", "clock", "12", FLAG, false, NULL, THEME},
 	{"Desktop", "Date", "date", "dmy", CHOICE, false, DATES, THEME},
 	{"Desktop", "Do not disturb", "dnd", "on", FLAG, false, NULL, THEME},

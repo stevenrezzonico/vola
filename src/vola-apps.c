@@ -7,8 +7,10 @@
  * the font from the bar's configuration, the icons from the Vola icon theme and the
  * themes it inherits.
  *
- * usage: vola-apps [CONFIG]    vola-apps --icons    vola-apps --test
+ * usage: vola-apps [CONFIG]    vola-apps --icons    vola-apps --dock PIXELS ID...    vola-apps --test
  * --icons prints, for each entry, the icon file that would be drawn.
+ * --dock is for the dock (src/vola-bar.c), which must not link librsvg: for each application
+ * id it prints the id, the name, the command and a PNG of the icon, with tabs between.
  * Mouse: click an icon to start it, click elsewhere to close, wheel for the next page.
  * Keys: arrows, Page Up, Page Down, Enter, Esc.
  */
@@ -81,6 +83,8 @@ static int page, selected = -1;
 static double pointer_x = -1, pointer_y = -1, wheel;
 static uint32_t wheel_time;
 static bool pressed, dirty = true;
+
+static void strip_codes(char *exec);
 
 static void die(const char *what)
 {
@@ -682,6 +686,9 @@ static void load_config(const char *path)
 static void self_test(void)
 {
 	struct app a;
+	char exec[] = "pcmanfm %U", two[] = "mpv --player-operation-mode=pseudo-gui -- %U", none[] = "foot";
+	strip_codes(exec), strip_codes(two), strip_codes(none);
+	assert(!strcmp(exec, "pcmanfm") && !strcmp(two, "mpv --player-operation-mode=pseudo-gui --") && !strcmp(none, "foot"));
 	char line[] = "Web & Mail\tweb --new\tfirefox\n", bare[] = "Top\tfoot htop\t\n", bad[] = "Nothing\t\t\n";
 	assert(parse_line(line, &a) && !strcmp(a.name, "Web & Mail") && !strcmp(a.cmd, "web --new") && !strcmp(a.icon, "firefox"));
 	assert(parse_line(bare, &a) && !strcmp(a.cmd, "foot htop") && !a.icon[0]);
@@ -723,6 +730,102 @@ static void self_test(void)
 	puts("vola-apps: self-test passed");
 }
 
+/* --- for the dock ---------------------------------------------------------- */
+
+/* Take the field codes ("%U" and the like) out of a .desktop file's command. */
+static void strip_codes(char *exec)
+{
+	for (char *p; (p = strchr(exec, '%'));) {
+		char *end = p[1] ? p + 2 : p + 1;
+		while (p > exec && p[-1] == ' ')
+			p--;
+		memmove(p, end, strlen(end) + 1);
+	}
+}
+
+/* Name, command and icon name from the application's .desktop file; the user's own
+ * directory first. Each is left as it is when the file does not say. */
+static void desktop_entry(const char *id, char *name, char *exec, char *icon, size_t size)
+{
+	const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+	char path[2][700];
+	if (xdg && xdg[0])
+		snprintf(path[0], sizeof path[0], "%s/applications/%s.desktop", xdg, id);
+	else
+		snprintf(path[0], sizeof path[0], "%s/.local/share/applications/%s.desktop", home ? home : "", id);
+	snprintf(path[1], sizeof path[1], "/usr/share/applications/%s.desktop", id);
+	for (int i = 0; i < 2; i++) {
+		FILE *f = fopen(path[i], "r");
+		if (!f)
+			continue;
+		char line[1024];
+		bool main_group = false, terminal = false;
+		while (fgets(line, sizeof line, f)) {
+			line[strcspn(line, "\r\n")] = 0;
+			if (line[0] == '[')
+				main_group = !strcmp(line, "[Desktop Entry]");
+			else if (!main_group)
+				continue;
+			else if (!strncmp(line, "Name=", 5) && !name[0])
+				snprintf(name, size, "%s", line + 5);
+			else if (!strncmp(line, "Exec=", 5) && !exec[0])
+				snprintf(exec, size, "%s", line + 5);
+			else if (!strncmp(line, "Icon=", 5) && !icon[0])
+				snprintf(icon, size, "%s", line + 5);
+			else if (!strcmp(line, "Terminal=true"))
+				terminal = true;
+		}
+		fclose(f);
+		strip_codes(exec);
+		if (terminal && exec[0] && strlen(exec) + 6 < size) {
+			memmove(exec + 5, exec, strlen(exec) + 1);
+			memcpy(exec, "foot ", 5);
+		}
+		return;
+	}
+}
+
+/* One line per id: id, name, command, PNG file (empty if the theme has no icon). The
+ * pictures are kept in ~/.cache/vola/dock and drawn only once. */
+static int dock_entries(int px, int n, char **ids)
+{
+	const char *cache = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+	char dir[600];
+	if (cache && cache[0])
+		snprintf(dir, sizeof dir, "%s", cache);
+	else
+		snprintf(dir, sizeof dir, "%s/.cache", home ? home : "");
+	mkdir(dir, 0700);
+	strcat(dir, "/vola");
+	mkdir(dir, 0700);
+	strcat(dir, "/dock");
+	mkdir(dir, 0700);
+	if (px < 16 || px > 512)
+		return 2;
+	add_theme("Vola", 0);
+	for (int i = 0; i < n; i++) {
+		char name[160] = "", exec[160] = "", icon[160] = "", file[1024], out[800];
+		const char *id = ids[i];
+		if (strchr(id, '/') || strchr(id, '\t'))
+			continue;
+		if (!strcmp(id, "vola-apps")) { /* the grid itself has no .desktop file */
+			strcpy(name, "Applications");
+			strcpy(exec, "vola-apps");
+			strcpy(icon, "view-app-grid");
+		} else {
+			desktop_entry(id, name, exec, icon, sizeof name);
+		}
+		snprintf(out, sizeof out, "%s/%s-%d.png", dir, id, px);
+		if (access(out, R_OK) != 0) {
+			cairo_surface_t *s = resolve(icon[0] ? icon : id, file, sizeof file) ? load_icon(file, px) : NULL;
+			if (!s || cairo_surface_write_to_png(s, out) != CAIRO_STATUS_SUCCESS)
+				out[0] = 0;
+		}
+		printf("%s\t%s\t%s\t%s\n", id, name[0] ? name : id, exec[0] ? exec : id, out);
+	}
+	return 0;
+}
+
 /* One grid at a time: a second click on the button while the first grid is still
  * starting must not put another one behind it. The lock ends with this process, and
  * the application it becomes does not get it. */
@@ -741,6 +844,8 @@ int main(int argc, char **argv)
 		self_test();
 		return 0;
 	}
+	if (argc > 3 && !strcmp(argv[1], "--dock"))
+		return dock_entries(atoi(argv[2]), argc - 3, argv + 3);
 	bool icons = argc > 1 && !strcmp(argv[1], "--icons");
 	if (!icons && !alone())
 		return 0;

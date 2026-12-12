@@ -35,4 +35,7 @@ xdg-desktop-portal-wlr
 
 # Browser. No Widevine, no DRM workaround.
 firefox
+# Firefox loads these two to publish its menu on D-Bus, which the bar then shows.
+libdbusmenu-glib
+libdbusmenu-gtk3
 gtk+3.0             # the Settings window (src/vola-settings.c); the file manager and others use it too

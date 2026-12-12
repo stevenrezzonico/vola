@@ -16,9 +16,10 @@ client="$wlr/wlr-layer-shell-unstable-v1.xml $wlr/wlr-foreign-toplevel-managemen
 	$wp/staging/single-pixel-buffer/single-pixel-buffer-v1.xml $wp/staging/cursor-shape/cursor-shape-v1.xml
 	$wp/stable/viewporter/viewporter.xml $wp/stable/xdg-shell/xdg-shell.xml $wp/stable/tablet/tablet-v2.xml"
 server=
+own=
 flags=
 case $name in
-vola-bar) libs="fcft pixman-1 wayland-client libpng libjpeg" ;;
+vola-bar) libs="fcft pixman-1 wayland-client libpng libjpeg dbus-1" ;;
 vola-apps) libs="librsvg-2.0 pangocairo wayland-client" ;;
 vola-wm)
 	# The compositor: wlroots has the protocol code, its headers want these server headers.
@@ -26,6 +27,7 @@ vola-wm)
 	client=
 	server="$wp/stable/xdg-shell/xdg-shell.xml $wlr/wlr-layer-shell-unstable-v1.xml
 		$wlr/wlr-output-power-management-unstable-v1.xml $wp/staging/cursor-shape/cursor-shape-v1.xml"
+	own="$here/protocols/appmenu.xml" # not in wlroots: its code is made here too
 	flags="-DWLR_USE_UNSTABLE -lm"
 	;;
 vola-settings)
@@ -44,8 +46,11 @@ for xml in $client; do
 	wayland-scanner client-header "$xml" "$tmp/$proto.h"
 	wayland-scanner private-code "$xml" "$tmp/$proto.c"
 done
-for xml in $server; do
+for xml in $server $own; do
 	wayland-scanner server-header "$xml" "$tmp/$(basename "$xml" .xml)-protocol.h"
+done
+for xml in $own; do
+	wayland-scanner private-code "$xml" "$tmp/$(basename "$xml" .xml).c"
 done
 
 # shellcheck disable=SC2046,SC2086 # pkg-config prints several words

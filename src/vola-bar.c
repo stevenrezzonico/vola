@@ -1,9 +1,13 @@
 /*
- * vola-bar: the bar and the desktop colour in one small process.
+ * vola-bar: the menu bar, the dock, their menus and the desktop picture in one small process.
  *
- * One thread, one poll() loop. Left: the launcher button and the open windows.
- * Right: Bluetooth, Wi-Fi, volume, battery, date and time. The settings come from
- * ~/.config/vola/bar.conf, which user.sh renders from the palette.
+ * One thread, one poll() loop.
+ * - The bar, at the top. Left: the Vola menu, the focused application's name and its menus.
+ *   Right: Bluetooth, network, volume, battery, date and time.
+ * - The dock, at the bottom centre: the applications kept there and the running ones.
+ * - Menus are drawn here. An application that publishes its menu on D-Bus (the dbusmenu
+ *   interface; Firefox and Qt do) gets it shown in the bar; any other gets File and Window.
+ * The settings come from ~/.config/vola/bar.conf, which user.sh renders from the palette.
  *
  * usage: vola-bar [CONFIG]    vola-bar --test
  * SIGUSR1 reads the volume again (the volume keys send it).
@@ -24,9 +28,11 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <linux/input-event-codes.h>
@@ -38,6 +44,7 @@
 #include <jpeglib.h>
 #include <png.h>
 
+#include <dbus/dbus.h>
 #include <fcft/fcft.h>
 #include <pixman.h>
 #include <wayland-client.h>
@@ -48,11 +55,18 @@
 #include "wlr-layer-shell-unstable-v1.h"
 
 /* Logical pixels; multiplied by the output scale when drawing. */
-enum { HEIGHT = 28, MARGIN = 16, GAP = 16, ICON_PX = 15, TITLE_MAX = 18, MAXSEG = 96 };
+enum {
+	HEIGHT = 28, MARGIN = 14, GAP = 16, ICON_PX = 15, MAXSEG = 48,
+	/* the dock: icon gap, padding of the panel, room under the icons for the dot, gap to the
+	 * screen edge, and the strip above the panel where an icon's name is shown */
+	DOCK_GAP = 6, DOCK_PAD = 6, DOCK_DOT = 9, DOCK_EDGE = 6, DOCK_LABEL = 34, MAXDOCK = 32,
+	/* menus */
+	ITEM_H = 24, SEP_H = 11, MENU_PAD = 5, MENU_SIDE = 22, MENU_MIN = 190, MENU_MAX = 460,
+	MAXITEM = 48, MAXLEVEL = 3, MAXTITLE = 16,
+};
 
 /* Nerd Font code points, the same ones the yambar configuration used. */
-#define I_LAUNCHER "\U000F003B"
-#define I_WINDOW "\U000F0614"
+#define I_VOLA "\U000F003B"
 #define I_BLUETOOTH "\U000F00AF"
 #define I_WIFI_OFF "\U000F05AA"
 #define I_ETHERNET "\U000F0317"
@@ -67,18 +81,15 @@ static const char *const battery_icons[] = {
 	"\U000F007F", "\U000F0080", "\U000F0081", "\U000F0082", "\U000F0079",
 };
 
-static const char *const app_icons[][2] = {
-	{"foot", "\U000F018D"}, {"firefox", "\U000F0239"}, {"pcmanfm", "\U000F024B"},
-	{"org.xfce.mousepad", "\U000F03EB"}, {"mpv", "\U000F040A"}, {"imv", "\U000F02E9"},
-	{"org.pwmt.zathura", "\U000F0226"}, {"galculator", "\U000F00EC"},
-	{"network.cycles.wdisplays", "\U000F0379"}, {"vola-settings", "\U000F0493"},
-};
-
 static struct {
-	char location[8], font[64], icons[64], wifi[32], battery[32], launcher[160];
-	char font_size[8], date[32], time[32];
+	char font[64], icons[64], wifi[32], battery[32], launcher[160];
+	char font_size[8], date[32], time[32], dock_size[8];
 	char wallpaper[512]; /* a picture's path, from the file "wallpaper" beside bar.conf; or empty */
+	char dir[512]; /* where bar.conf is: the dock's list is beside it */
 	pixman_color_t bg, surface, border, text, muted, accent, warn, critical;
+	/* made from the above: see-through panels (premultiplied) and the text on the accent */
+	pixman_color_t bar_bg, dock_bg, dock_edge, menu_bg, white;
+	int dock_icon;
 } cfg;
 
 struct toplevel {
@@ -112,18 +123,56 @@ struct buffer {
  * its text. An item with an action lights up under the pointer and takes clicks. */
 struct seg {
 	char text[80];
-	bool icon;
+	int font; /* 0 text, 1 icons, 2 bold text */
 	const pixman_color_t *colour;
 	int gap;
 	int group;
 	const char *cmd;
-	struct toplevel *win;
 	bool volume;
+	int title; /* the menu this opens: 0 Vola, 1 the application, 2 and up its menus; -1 none */
 	int x0, x1;
+};
+
+/* What a menu line does. ACT_DBUS: the application's own item, by its number. */
+enum act {
+	ACT_NONE, ACT_SHOW, ACT_NEW, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_CLOSE_ALL,
+	ACT_HIDE, ACT_RUN, ACT_PIN, ACT_UNPIN, ACT_DBUS,
+};
+
+struct item {
+	char label[96], shortcut[24];
+	enum act act;
+	int id; /* ACT_DBUS: the item's number in the application's menu */
+	struct toplevel *win;
+	char arg[160]; /* ACT_RUN: a shell command; ACT_NEW, ACT_PIN, ACT_UNPIN: an application id */
+	bool enabled, checked, separator, submenu;
+};
+
+/* One open menu: the first is the menu itself, the next ones are submenus. */
+struct level {
+	struct item items[MAXITEM];
+	int n;
+	int x, y, w, h; /* on the screen */
+	int hover; /* the line under the pointer, -1 for none */
+	int from; /* the line of the level before that opened this one */
+	struct wl_surface *surface;
+	struct wl_subsurface *sub;
+	struct buffer buffers[2];
+	bool dirty;
+};
+
+/* An application the dock knows: what vola-apps found in its .desktop file. */
+struct app {
+	char id[64], name[64], exec[160];
+	pixman_image_t *icon; /* NULL: a letter is drawn */
+	uint32_t *pixels;
+	bool pinned;
+	int x; /* left edge of its icon in the dock, logical */
 };
 
 static struct wl_display *display;
 static struct wl_compositor *compositor;
+static struct wl_subcompositor *subcompositor;
 static struct wl_shm *shm;
 static struct wl_seat *seat;
 static struct wl_pointer *pointer;
@@ -142,13 +191,49 @@ static struct {
 	struct zwlr_layer_surface_v1 *layer;
 	struct buffer buffers[2];
 	int width; /* logical; 0 until the compositor has configured the surface */
-	bool pointer_inside;
-	int pointer_x;
 	int hover; /* group under the pointer when last drawn, -1 for none */
 	int scroll; /* wheel travel not yet turned into a volume step */
 } bar;
 
-static struct fcft_font *font_ui, *font_icons;
+static struct {
+	struct wl_surface *surface;
+	struct zwlr_layer_surface_v1 *layer;
+	struct buffer buffers[2];
+	int width, asked; /* logical: what the compositor gave, what was asked for */
+	int hover; /* index into shown[], -1 for none */
+	bool dirty;
+	struct app apps[MAXDOCK];
+	int napps;
+	int shown[MAXDOCK], nshown; /* indices into apps[], in the dock's order */
+} dock = {.hover = -1};
+
+static struct {
+	bool open;
+	struct wl_surface *surface; /* the whole screen, see-through: it takes every click */
+	struct zwlr_layer_surface_v1 *layer;
+	struct wp_viewport *viewport;
+	struct wl_buffer *clear;
+	int w, h; /* the screen; 0 until configured */
+	struct level level[MAXLEVEL];
+	int depth; /* open levels */
+	int title; /* the bar title this menu hangs from, -1 for a dock menu */
+	int ax, ay; /* where it hangs: its left top corner, or for a dock menu its bottom centre */
+	bool dbus; /* the lines are the application's own */
+} menu = {.title = -1};
+
+/* The menus beside the application's name: its own, read over D-Bus, or ours. */
+static struct { char label[48]; int id; } titles[MAXTITLE];
+static int ntitles;
+static bool titles_dbus;
+static DBusConnection *bus;
+static char menu_service[96], menu_path[160]; /* the focused window's menu, from vola-wm */
+static int menu_watch = -1; /* inotify on the file vola-wm writes them to */
+static char menu_file[300];
+
+static struct wl_surface *pointer_surface; /* the one of ours the pointer is on, or NULL */
+static int pointer_x, pointer_y;
+
+static struct fcft_font *font_ui, *font_icons, *font_bold;
 static int font_scale;
 
 static struct seg segs[MAXSEG];
@@ -163,16 +248,6 @@ static bool muted;
 static int battery = -1;
 static bool charging;
 static int timer_fd = -1;
-
-/* The menu of a right click on a window's item: fuzzel runs it, we wait for the answer. */
-enum act { ACT_SHOW, ACT_NEW, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_CLOSE_ALL };
-static struct {
-	int fd; /* fuzzel's answer comes here; -1 while no menu is open */
-	pid_t pid;
-	char app[64];
-	int n;
-	struct { enum act act; struct toplevel *win; } item[24];
-} menu = {.fd = -1};
 
 static void die(const char *what)
 {
@@ -211,12 +286,13 @@ static void truncate_chars(char *dst, size_t size, const char *src, int max)
 	strcpy(dst + n, *p ? "…" : "");
 }
 
-/* Draw the string, or only measure it when dst is NULL. Returns the x after it. */
-static int draw_text(pixman_image_t *dst, struct fcft_font *font, int x, int height,
+/* Draw the string in a row that starts at top and is height high, or only measure it
+ * when dst is NULL. Returns the x after it. */
+static int draw_text(pixman_image_t *dst, struct fcft_font *font, int x, int top, int height,
 		const char *s, const pixman_color_t *colour)
 {
 	pixman_image_t *fill = dst ? pixman_image_create_solid_fill(colour) : NULL;
-	int baseline = (height + font->ascent - font->descent) / 2;
+	int baseline = top + (height + font->ascent - font->descent) / 2;
 	uint32_t prev = 0;
 	while (*s) {
 		uint32_t c = utf8_next(&s);
@@ -240,22 +316,36 @@ static int draw_text(pixman_image_t *dst, struct fcft_font *font, int x, int hei
 	return x;
 }
 
+static int text_width(struct fcft_font *font, const char *s)
+{
+	return draw_text(NULL, font, 0, 0, 0, s, NULL);
+}
+
 static bool load_fonts(int scale)
 {
 	if (scale == font_scale)
-		return font_ui && font_icons;
+		return font_ui && font_icons && font_bold;
 	if (font_ui)
 		fcft_destroy(font_ui);
 	if (font_icons)
 		fcft_destroy(font_icons);
+	if (font_bold)
+		fcft_destroy(font_bold);
 	char name[96], attrs[32];
 	snprintf(name, sizeof name, "%s:size=%s", cfg.font, cfg.font_size);
-	snprintf(attrs, sizeof attrs, "dpi=%d", 75 * scale); /* 75: what fontconfig assumes, and yambar did */
+	snprintf(attrs, sizeof attrs, "dpi=%d", 96 * scale); /* as the title bars of vola-wm */
 	font_ui = fcft_from_name(1, (const char *[]){name}, attrs);
+	snprintf(name, sizeof name, "%s:size=%s:weight=bold", cfg.font, cfg.font_size);
+	font_bold = fcft_from_name(1, (const char *[]){name}, attrs);
 	snprintf(name, sizeof name, "%s:pixelsize=%d", cfg.icons, ICON_PX * scale);
 	font_icons = fcft_from_name(1, (const char *[]){name}, NULL);
 	font_scale = scale;
-	return font_ui && font_icons;
+	return font_ui && font_icons && font_bold;
+}
+
+static int scale(void)
+{
+	return bar.out ? bar.out->scale : 1;
 }
 
 /* --- what the bar shows ---------------------------------------------------- */
@@ -423,31 +513,121 @@ static void tick(void)
 	arm_timer();
 }
 
-/* --- layout and drawing ---------------------------------------------------- */
+/* --- buffers and shapes ---------------------------------------------------- */
 
-static struct seg *add(const char *text, bool icon, const pixman_color_t *colour, int gap)
+static void buffer_release(void *data, struct wl_buffer *wl)
 {
-	if (nseg == MAXSEG)
-		return &segs[MAXSEG - 1];
-	struct seg *s = &segs[nseg++];
-	memset(s, 0, sizeof *s);
-	snprintf(s->text, sizeof s->text, "%s", text);
-	s->icon = icon;
-	s->colour = colour;
-	s->gap = gap;
-	s->group = group;
-	return s;
+	((struct buffer *)data)->busy = false;
+}
+static const struct wl_buffer_listener buffer_listener = {buffer_release};
+
+static void buffer_free(struct buffer *b)
+{
+	if (b->wl) {
+		wl_buffer_destroy(b->wl);
+		pixman_image_unref(b->pix);
+		munmap(b->data, b->size);
+	}
+	memset(b, 0, sizeof *b);
 }
 
-static const char *icon_for(const char *app)
+/* One of a surface's two buffers that the compositor is not reading, of the wanted size;
+ * NULL if both are in use. Pixels have an opacity: the panels are see-through. */
+static struct buffer *buffer_get(struct buffer pair[2], int w, int h)
 {
-	for (size_t i = 0; i < sizeof app_icons / sizeof app_icons[0]; i++)
-		if (strcmp(app, app_icons[i][0]) == 0)
-			return app_icons[i][1];
-	return I_WINDOW;
+	struct buffer *b = !pair[0].busy ? &pair[0] : !pair[1].busy ? &pair[1] : NULL;
+	if (!b || (b->wl && b->w == w && b->h == h))
+		return b;
+	buffer_free(b);
+	size_t size = (size_t)w * h * 4;
+	int fd = memfd_create("vola-bar", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, (off_t)size) < 0)
+		die("cannot allocate a picture");
+	b->data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (b->data == MAP_FAILED)
+		die("cannot map a picture");
+	struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)size);
+	b->wl = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_ARGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	wl_buffer_add_listener(b->wl, &buffer_listener, b);
+	b->pix = pixman_image_create_bits_no_clear(PIXMAN_a8r8g8b8, w, h, b->data, w * 4);
+	b->size = size;
+	b->w = w;
+	b->h = h;
+	return b;
 }
 
-/* Windows of one application are one item on the bar. */
+/* A colour at an opacity in percent, premultiplied as pixman and Wayland want it. */
+static pixman_color_t alpha(pixman_color_t c, int percent)
+{
+	return (pixman_color_t){(uint16_t)(c.red * percent / 100), (uint16_t)(c.green * percent / 100),
+		(uint16_t)(c.blue * percent / 100), (uint16_t)(0xffff * percent / 100)};
+}
+
+static void fill(struct buffer *b, pixman_op_t op, int x, int y, int w, int h, const pixman_color_t *c)
+{
+	if (w > 0 && h > 0)
+		pixman_image_fill_rectangles(op, b->pix, c, 1,
+			&(pixman_rectangle16_t){(int16_t)x, (int16_t)y, (uint16_t)w, (uint16_t)h});
+}
+
+/* Put the colour over one pixel that it covers by cover sixteenths. */
+static void blend(uint32_t *p, const pixman_color_t *c, int cover)
+{
+	const uint32_t src[4] = {c->blue >> 8, c->green >> 8, c->red >> 8, c->alpha >> 8};
+	uint32_t keep = 255 - src[3] * cover / 16, out = 0;
+	for (int i = 0; i < 4; i++) {
+		uint32_t v = src[i] * cover / 16 + (*p >> (8 * i) & 255) * keep / 255;
+		out |= (v > 255 ? 255 : v) << (8 * i);
+	}
+	*p = out;
+}
+
+/* A filled rectangle with round corners, over what is there. The corner pixels are
+ * weighted by how much of each lies inside the circle (4 x 4 samples). */
+static void rounded(struct buffer *b, int x, int y, int w, int h, int r, const pixman_color_t *c)
+{
+	if (x < 0 || y < 0 || x + w > b->w || y + h > b->h || w < 1 || h < 1)
+		return;
+	r = r > w / 2 ? w / 2 : r;
+	r = r > h / 2 ? h / 2 : r;
+	fill(b, PIXMAN_OP_OVER, x + r, y, w - 2 * r, h, c);
+	fill(b, PIXMAN_OP_OVER, x, y + r, r, h - 2 * r, c);
+	fill(b, PIXMAN_OP_OVER, x + w - r, y + r, r, h - 2 * r, c);
+	uint32_t *pixels = b->data;
+	for (int cy = 0; cy < r; cy++) {
+		for (int cx = 0; cx < r; cx++) {
+			int inside = 0;
+			for (int sy = 0; sy < 4; sy++) {
+				for (int sx = 0; sx < 4; sx++) {
+					/* distance from the circle's centre, in eighths of a pixel */
+					int dx = 8 * (r - cx) - 2 * sx - 1, dy = 8 * (r - cy) - 2 * sy - 1;
+					inside += dx * dx + dy * dy <= 64 * r * r;
+				}
+			}
+			if (!inside)
+				continue;
+			blend(&pixels[(y + cy) * b->w + x + cx], c, inside);
+			blend(&pixels[(y + cy) * b->w + x + w - 1 - cx], c, inside);
+			blend(&pixels[(y + h - 1 - cy) * b->w + x + cx], c, inside);
+			blend(&pixels[(y + h - 1 - cy) * b->w + x + w - 1 - cx], c, inside);
+		}
+	}
+}
+
+static void show_buffer(struct wl_surface *surface, struct buffer *b, int s)
+{
+	wl_surface_set_buffer_scale(surface, s);
+	wl_surface_attach(surface, b->wl, 0, 0);
+	wl_surface_damage_buffer(surface, 0, 0, b->w, b->h);
+	wl_surface_commit(surface);
+	b->busy = true;
+}
+
+/* --- windows and applications ---------------------------------------------- */
+
+/* Windows of one application are one item in the dock. */
 static bool same_app(const struct toplevel *a, const struct toplevel *b)
 {
 	return a == b || (a->app[0] && !strcmp(a->app, b->app));
@@ -466,7 +646,7 @@ static int app_count(const struct toplevel *t)
 		n += same_app(u, t);
 	return n;
 }
-/* The window an item stands for: the focused one, else the first that is not minimized. */
+/* The window an application stands for: the focused one, else the first that is not minimized. */
 static struct toplevel *app_shown(struct toplevel *t)
 {
 	struct toplevel *open = NULL;
@@ -495,263 +675,36 @@ static bool is_window(const struct toplevel *t)
 			return true;
 	return false;
 }
-
-/* Fill segs[]; returns how many of them belong to the left side. */
-static int build(void)
+static struct toplevel *active_window(void)
 {
-	char buf[80];
-	nseg = group = 0;
-	add(I_LAUNCHER, true, &cfg.text, 30)->cmd = cfg.launcher;
-	/* Room for the right side is kept by stopping well before MAXSEG. */
-	for (struct toplevel *t = toplevels; t && nseg < MAXSEG - 16; t = t->next) {
-		if (app_first(t) != t)
-			continue;
-		struct toplevel *w = app_shown(t);
-		int n = app_count(t);
-		const pixman_color_t *c = w->active ? &cfg.text : &cfg.muted;
-		group++;
-		add(icon_for(w->app), true, &cfg.text, 6)->win = w;
-		truncate_chars(buf, sizeof buf, w->title, TITLE_MAX);
-		add(buf, false, c, n > 1 ? 6 : GAP)->win = w;
-		if (n > 1) { /* how many windows the item holds */
-			snprintf(buf, sizeof buf, "%d", n);
-			add(buf, false, &cfg.muted, GAP)->win = w;
-		}
-	}
-	int left = nseg;
-
-	group++;
-	add(I_BLUETOOTH, true, bt_connected ? &cfg.accent : &cfg.muted, GAP)->cmd = "bt-menu";
-	group++;
-	if (wired)
-		add(I_ETHERNET, true, &cfg.text, wifi_present ? 10 : GAP)->cmd = "wifi-menu";
-	if (wifi_present && ssid[0]) {
-		add(wifi_icons[wifi_level], true, &cfg.text, 4)->cmd = "wifi-menu";
-		add(ssid, false, &cfg.text, GAP)->cmd = "wifi-menu";
-	} else if (wifi_present) {
-		add(I_WIFI_OFF, true, &cfg.muted, GAP)->cmd = "wifi-menu";
-	}
-	group++;
-	if (volume >= 0 && muted) {
-		add(I_MUTED, true, &cfg.muted, GAP)->volume = true;
-	} else if (volume >= 0) {
-		add(I_VOLUME, true, &cfg.text, 4)->volume = true;
-		snprintf(buf, sizeof buf, "%d%%", volume);
-		add(buf, false, &cfg.text, GAP)->volume = true;
-	}
-	group++;
-	if (battery >= 0) {
-		add(charging ? I_CHARGING : battery_icons[battery / 10], true, &cfg.text, 4);
-		snprintf(buf, sizeof buf, "%d%%", battery);
-		add(buf, false, battery <= 10 ? &cfg.critical : battery <= 20 ? &cfg.warn : &cfg.text, GAP);
-	}
-	segs[nseg - 1].gap += 8;
-	group++;
-	time_t now = time(NULL);
-	struct tm *tm = localtime(&now);
-	strftime(buf, sizeof buf, cfg.date, tm);
-	add(buf, false, &cfg.muted, 8);
-	strftime(buf, sizeof buf, cfg.time, tm);
-	add(buf, false, &cfg.text, 0);
-	return left;
+	for (struct toplevel *u = toplevels; u; u = u->next)
+		if (u->active)
+			return u;
+	return NULL;
+}
+/* The first window of the application with this id, or NULL: it is not running. */
+static struct toplevel *window_of(const char *id)
+{
+	for (struct toplevel *u = toplevels; u; u = u->next)
+		if (!strcmp(u->app, id))
+			return u;
+	return NULL;
 }
 
-static void buffer_release(void *data, struct wl_buffer *wl)
+/* An application id that is safe inside a shell command, and so can be looked up and started. */
+static bool plain_name(const char *s)
 {
-	((struct buffer *)data)->busy = false;
-}
-static const struct wl_buffer_listener buffer_listener = {buffer_release};
-
-static void buffer_free(struct buffer *b)
-{
-	if (b->wl) {
-		wl_buffer_destroy(b->wl);
-		pixman_image_unref(b->pix);
-		munmap(b->data, b->size);
-	}
-	memset(b, 0, sizeof *b);
+	if (!*s || *s == '-')
+		return false;
+	for (; *s; s++)
+		if (!isalnum((unsigned char)*s) && !strchr("._-", *s))
+			return false;
+	return true;
 }
 
-/* A buffer the compositor is not reading, of the wanted size; NULL if both are in use. */
-static struct buffer *buffer_get(int w, int h)
-{
-	struct buffer *b = !bar.buffers[0].busy ? &bar.buffers[0] : !bar.buffers[1].busy ? &bar.buffers[1] : NULL;
-	if (!b || (b->wl && b->w == w && b->h == h))
-		return b;
-	buffer_free(b);
-	size_t size = (size_t)w * h * 4;
-	int fd = memfd_create("vola-bar", MFD_CLOEXEC);
-	if (fd < 0 || ftruncate(fd, (off_t)size) < 0)
-		die("cannot allocate the bar's picture");
-	b->data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	if (b->data == MAP_FAILED)
-		die("cannot map the bar's picture");
-	struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)size);
-	b->wl = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_XRGB8888);
-	wl_shm_pool_destroy(pool);
-	close(fd);
-	wl_buffer_add_listener(b->wl, &buffer_listener, b);
-	b->pix = pixman_image_create_bits_no_clear(PIXMAN_x8r8g8b8, w, h, b->data, w * 4);
-	b->size = size;
-	b->w = w;
-	b->h = h;
-	return b;
-}
-
-/* The item with an action at this x (buffer pixels), as its group number; -1 for none. */
-static int group_at(int x)
-{
-	int s = bar.out ? bar.out->scale : 1;
-	for (int i = 0; i < nseg; i++)
-		if (x >= segs[i].x0 - 6 * s && x < segs[i].x1 + (segs[i].gap > 6 ? 6 : segs[i].gap) * s &&
-				(segs[i].cmd || segs[i].win || segs[i].volume))
-			return segs[i].group;
-	return -1;
-}
-
-static uint32_t rgb(const pixman_color_t *c)
-{
-	return (uint32_t)(c->red >> 8) << 16 | (uint32_t)(c->green >> 8) << 8 | (c->blue >> 8);
-}
-
-/* A filled rectangle with round corners, drawn straight on the bar's background colour.
- * The corner pixels are blended by how much of each lies inside the circle (4 x 4 samples). */
-static void rounded(struct buffer *b, int x, int y, int w, int h, int r, const pixman_color_t *c)
-{
-	if (x < 0 || y < 0 || x + w > b->w || y + h > b->h || w < 2 * r || h < 2 * r)
-		return;
-	pixman_image_fill_rectangles(PIXMAN_OP_SRC, b->pix, c, 2, (pixman_rectangle16_t[]){
-		{(int16_t)(x + r), (int16_t)y, (uint16_t)(w - 2 * r), (uint16_t)h},
-		{(int16_t)x, (int16_t)(y + r), (uint16_t)w, (uint16_t)(h - 2 * r)}});
-	uint32_t fg = rgb(c), bg = rgb(&cfg.surface), *pixels = b->data;
-	for (int cy = 0; cy < r; cy++) {
-		for (int cx = 0; cx < r; cx++) {
-			int inside = 0;
-			for (int sy = 0; sy < 4; sy++) {
-				for (int sx = 0; sx < 4; sx++) {
-					/* distance from the circle's centre, in eighths of a pixel */
-					int dx = 8 * (r - cx) - 2 * sx - 1, dy = 8 * (r - cy) - 2 * sy - 1;
-					inside += dx * dx + dy * dy <= 64 * r * r;
-				}
-			}
-			uint32_t mixed = 0;
-			for (int shift = 0; shift < 24; shift += 8)
-				mixed |= (((fg >> shift & 255) * inside + (bg >> shift & 255) * (16 - inside)) / 16) << shift;
-			pixels[(y + cy) * b->w + x + cx] = mixed;
-			pixels[(y + cy) * b->w + x + w - 1 - cx] = mixed;
-			pixels[(y + h - 1 - cy) * b->w + x + cx] = mixed;
-			pixels[(y + h - 1 - cy) * b->w + x + w - 1 - cx] = mixed;
-		}
-	}
-}
-
-static void draw(void)
-{
-	if (!dirty || !bar.surface || !bar.width)
-		return;
-	int s = bar.out->scale;
-	if (!load_fonts(s))
-		die("a font from bar.conf cannot be loaded");
-	int w = bar.width * s, h = HEIGHT * s;
-	struct buffer *b = buffer_get(w, h);
-	if (!b)
-		return; /* stays dirty; drawn when a buffer comes back */
-
-	int left = build();
-	int widths[MAXSEG], right_width = 0;
-	for (int i = 0; i < nseg; i++) {
-		widths[i] = draw_text(NULL, segs[i].icon ? font_icons : font_ui, 0, h, segs[i].text, NULL);
-		if (i >= left)
-			right_width += widths[i] + (i < nseg - 1 ? segs[i].gap * s : 0);
-	}
-	int right_start = w - MARGIN * s - right_width;
-	int x = MARGIN * s;
-	for (int i = 0; i < nseg; i++) {
-		if (i == left)
-			x = right_start;
-		segs[i].x0 = x;
-		segs[i].x1 = x + widths[i];
-		x = segs[i].x1 + segs[i].gap * s;
-	}
-	/* Windows that do not fit before the right side are left out, icon and title together. */
-	int shown = left;
-	for (int i = 1; i < left; i++) {
-		if (segs[i].x1 + 8 * s > right_start) {
-			for (shown = i; shown > 1 && segs[shown - 1].group == segs[i].group; shown--)
-				;
-			break;
-		}
-	}
-
-	pixman_image_fill_rectangles(PIXMAN_OP_SRC, b->pix, &cfg.surface, 1,
-		&(pixman_rectangle16_t){0, 0, (uint16_t)w, (uint16_t)h});
-	for (int i = shown; i < left; i++) {
-		segs[i].x0 = segs[i].x1 = -100 * s;
-		segs[i].gap = 0;
-	}
-	/* The item under the pointer gets a tile behind it. */
-	bar.hover = bar.pointer_inside ? group_at(bar.pointer_x * s) : -1;
-	if (bar.hover >= 0) {
-		int x0 = w, x1 = 0;
-		for (int i = 0; i < nseg; i++) {
-			if (segs[i].group != bar.hover || segs[i].x1 < 0)
-				continue;
-			x0 = segs[i].x0 < x0 ? segs[i].x0 : x0;
-			x1 = segs[i].x1 > x1 ? segs[i].x1 : x1;
-		}
-		rounded(b, x0 - 6 * s, 3 * s, x1 - x0 + 12 * s, h - 6 * s, 6 * s, &cfg.border);
-	}
-	for (int i = 0; i < nseg; i++) {
-		if (i >= shown && i < left)
-			continue;
-		draw_text(b->pix, segs[i].icon ? font_icons : font_ui, segs[i].x0, h, segs[i].text, segs[i].colour);
-		/* The focused window: a line under its icon and title. */
-		if (segs[i].win && segs[i].win->active && segs[i].icon) {
-			int last = i;
-			while (last + 1 < left && segs[last + 1].group == segs[i].group)
-				last++;
-			pixman_image_fill_rectangles(PIXMAN_OP_SRC, b->pix, &cfg.accent, 1,
-				&(pixman_rectangle16_t){(int16_t)segs[i].x0, (int16_t)(h - 2 * s),
-					(uint16_t)(segs[last].x1 - segs[i].x0), (uint16_t)(2 * s)});
-		}
-	}
-
-	/* For tests: where each item is, in logical pixels, so a script can point at it. */
-	const char *dump = getenv("VOLA_BAR_DUMP");
-	FILE *f = dump ? fopen(dump, "w") : NULL;
-	if (f) {
-		for (int i = 0; i < nseg; i++)
-			fprintf(f, "%d %d %d %s\n", segs[i].group, segs[i].x0 / s, segs[i].x1 / s, segs[i].icon ? "icon" : segs[i].text);
-		fclose(f);
-	}
-
-	wl_surface_set_buffer_scale(bar.surface, s);
-	wl_surface_attach(bar.surface, b->wl, 0, 0);
-	wl_surface_damage_buffer(bar.surface, 0, 0, w, h);
-	wl_surface_commit(bar.surface);
-	b->busy = true;
-	dirty = false;
-}
-
-/* --- clicks ---------------------------------------------------------------- */
-
-/* Where a menu opened from the bar belongs: fuzzel options that put it at the pointer,
- * against the bar. The menu scripts (wifi-menu and the others) pass VOLA_MENU on. */
-static void menu_place(bool at_pointer)
-{
-	char at[96];
-	bool right = bar.pointer_x > bar.width / 2;
-	snprintf(at, sizeof at, "--anchor=%s-%s --x-margin=%d --y-margin=4", strcmp(cfg.location, "top") ? "bottom" : "top",
-		right ? "right" : "left", right ? bar.width - bar.pointer_x : bar.pointer_x);
-	unsetenv("VOLA_POINTER");
-	if (at_pointer)
-		setenv("VOLA_MENU", at, 1);
-	else
-		unsetenv("VOLA_MENU");
-}
-
-/* Start a command that outlives us and leaves no zombie: fork twice. A menu is told
- * where the pointer is; anything else is not, nor are the programs it starts. */
+/* Start a command that outlives us and leaves no zombie: fork twice. A menu of the status
+ * items (wifi-menu and the others pass VOLA_MENU on to fuzzel) is told to open under the
+ * pointer, against the bar; anything else is not, nor are the programs it starts. */
 static void spawn(const char *cmd, bool is_menu)
 {
 	pid_t pid = fork();
@@ -761,7 +714,14 @@ static void spawn(const char *cmd, bool is_menu)
 			sigemptyset(&none);
 			sigprocmask(SIG_SETMASK, &none, NULL);
 			setsid();
-			menu_place(is_menu);
+			char at[96];
+			snprintf(at, sizeof at, "--anchor=top-right --x-margin=%d --y-margin=4",
+				bar.width > pointer_x ? bar.width - pointer_x : 0);
+			unsetenv("VOLA_POINTER");
+			if (is_menu)
+				setenv("VOLA_MENU", at, 1);
+			else
+				unsetenv("VOLA_MENU");
 			execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
 		}
 		_exit(0);
@@ -786,178 +746,1181 @@ static void show(struct toplevel *t)
 	zwlr_foreign_toplevel_handle_v1_activate(t->handle, seat);
 }
 
-/* An application id that is safe inside a shell command, and so can be started again. */
-static bool plain_name(const char *s)
+/* --- the dock's applications ----------------------------------------------- */
+
+static uint32_t *load_png(FILE *f, int *w, int *h);
+
+static struct app *app_find(const char *id)
 {
-	if (!*s || *s == '-')
-		return false;
-	for (; *s; s++)
-		if (!isalnum((unsigned char)*s) && !strchr("._-", *s))
-			return false;
-	return true;
+	for (int i = 0; i < dock.napps; i++)
+		if (!strcmp(dock.apps[i].id, id))
+			return &dock.apps[i];
+	return NULL;
 }
 
-/* The right-click menu of a window's item. With several windows it lists them first. */
-static void menu_open(struct toplevel *w)
+/* A new entry, known only by its id until apps_lookup() fills it; NULL if the table is full. */
+static struct app *app_add(const char *id)
 {
-	if (menu.fd >= 0)
+	if (dock.napps == MAXDOCK || !id[0])
+		return NULL;
+	struct app *a = &dock.apps[dock.napps++];
+	memset(a, 0, sizeof *a);
+	snprintf(a->id, sizeof a->id, "%s", id);
+	snprintf(a->name, sizeof a->name, "%s", id);
+	snprintf(a->exec, sizeof a->exec, "%s", plain_name(id) ? id : "");
+	return a;
+}
+
+/* The icon as vola-apps drew it: a square PNG. Kept premultiplied, as pixman wants it. */
+static void app_icon(struct app *a, const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f)
 		return;
-	char text[4096] = "", line[160], title[128];
-	int n = app_count(w);
-	menu.n = 0;
-#define ITEM(label, action, window) do { \
-		if (menu.n < 24 && strlen(text) + strlen(label) + 2 < sizeof text) { \
-			strcat(text, label); strcat(text, "\n"); \
-			menu.item[menu.n].act = action; menu.item[menu.n++].win = window; \
-		} } while (0)
-	if (n > 1)
-		for (struct toplevel *u = toplevels; u; u = u->next) {
-			if (!same_app(u, w) || menu.n >= 16)
-				continue;
-			truncate_chars(title, sizeof title, u->title[0] ? u->title : u->app, 40);
-			for (char *c = title; *c; c++)
-				if (*c == '\n')
-					*c = ' ';
-			snprintf(line, sizeof line, "%s%s", title, u->active ? "  \u25cf" : "");
-			ITEM(line, ACT_SHOW, u);
+	int w = 0, h = 0;
+	uint32_t *pixels = load_png(f, &w, &h);
+	fclose(f);
+	if (!pixels || w < 1 || w != h) {
+		free(pixels);
+		return;
+	}
+	for (int i = 0; i < w * h; i++) {
+		uint32_t p = pixels[i], al = p >> 24;
+		pixels[i] = al << 24 | ((p >> 16 & 255) * al / 255) << 16 | ((p >> 8 & 255) * al / 255) << 8 | (p & 255) * al / 255;
+	}
+	if (a->icon) {
+		pixman_image_unref(a->icon);
+		free(a->pixels);
+	}
+	a->pixels = pixels;
+	a->icon = pixman_image_create_bits_no_clear(PIXMAN_a8r8g8b8, w, h, pixels, w * 4);
+	pixman_image_set_filter(a->icon, PIXMAN_FILTER_BILINEAR, NULL, 0);
+}
+
+/* Name, command and icon of applications, by their ids (plain names, blanks between):
+ * vola-apps reads the .desktop files and draws the icons, since it may link librsvg and
+ * this process must not. One short run at the start, and one for each application that
+ * shows up later; the pictures stay in ~/.cache/vola/dock. */
+static void apps_lookup(const char *ids)
+{
+	char cmd[1200], line[900];
+	snprintf(cmd, sizeof cmd, "vola-apps --dock %d %s 2>/dev/null", cfg.dock_icon * scale(), ids);
+	FILE *f = popen(cmd, "r");
+	if (!f)
+		return;
+	while (fgets(line, sizeof line, f)) {
+		line[strcspn(line, "\n")] = 0;
+		char *field[4] = {line, NULL, NULL, NULL};
+		for (int i = 1; i < 4 && field[i - 1]; i++) {
+			field[i] = strchr(field[i - 1], '\t');
+			if (field[i])
+				*field[i]++ = 0;
 		}
-	if (plain_name(w->app))
-		ITEM("New window", ACT_NEW, w);
-	ITEM(w->minimized ? "Show" : "Minimize", ACT_MINIMIZE, w);
-	ITEM(w->maximized ? "Unmaximize" : "Maximize", ACT_MAXIMIZE, w);
-	if (n > 1) {
-		ITEM("Close this window", ACT_CLOSE, w);
-		ITEM("Close all windows", ACT_CLOSE_ALL, w);
-	} else {
-		ITEM("Close", ACT_CLOSE, w);
+		struct app *a = app_find(field[0]);
+		if (!a || !field[3])
+			continue;
+		snprintf(a->name, sizeof a->name, "%s", field[1]);
+		snprintf(a->exec, sizeof a->exec, "%s", field[2]);
+		if (field[3][0])
+			app_icon(a, field[3]);
 	}
-#undef ITEM
-	snprintf(menu.app, sizeof menu.app, "%s", w->app);
-	int in[2], out[2];
-	if (pipe2(in, O_CLOEXEC) < 0)
-		return;
-	if (pipe2(out, O_CLOEXEC) < 0) {
-		close(in[0]), close(in[1]);
-		return;
-	}
-	menu.pid = fork();
-	if (menu.pid == 0) {
-		sigset_t none;
-		sigemptyset(&none);
-		sigprocmask(SIG_SETMASK, &none, NULL);
-		dup2(in[0], 0), dup2(out[1], 1);
-		menu_place(true);
-		snprintf(line, sizeof line, "exec fuzzel --dmenu --index --hide-prompt --lines %d --width %d $VOLA_MENU", menu.n, n > 1 ? 40 : 18);
-		execl("/bin/sh", "sh", "-c", line, (char *)NULL);
-		_exit(127);
-	}
-	close(in[0]), close(out[1]);
-	if (menu.pid < 0 || write(in[1], text, strlen(text)) < 0) {
-		close(in[1]), close(out[0]);
-		return;
-	}
-	close(in[1]);
-	menu.fd = out[0];
+	pclose(f);
 }
 
-/* fuzzel has ended: its answer is the number of the chosen line, or nothing. A window
- * may have closed meanwhile, so each one is looked up again. */
-static void menu_answer(void)
+/* The name to show for a window's application: from its .desktop file when the dock
+ * knows it, else its id, else its title. */
+static const char *app_name(const struct toplevel *w)
 {
-	char buf[16] = "";
-	ssize_t got = read(menu.fd, buf, sizeof buf - 1);
-	close(menu.fd);
-	menu.fd = -1;
-	waitpid(menu.pid, NULL, 0);
-	int i = got > 0 && isdigit((unsigned char)buf[0]) ? atoi(buf) : -1;
-	if (i < 0 || i >= menu.n)
+	struct app *a = app_find(w->app);
+	return a ? a->name : w->app[0] ? w->app : w->title;
+}
+
+/* The applications kept in the dock: one id per line in the file "dock" beside bar.conf.
+ * Without the file, a first set. The grid of all applications is always the first icon. */
+static void pins_load(void)
+{
+	static const char *const first[] = {"pcmanfm", "firefox", "foot", "org.xfce.mousepad", "vola-settings"};
+	char path[600], line[128], ids[1024] = "vola-apps";
+	struct app *a = app_add("vola-apps");
+	if (a)
+		a->pinned = true;
+	snprintf(path, sizeof path, "%sdock", cfg.dir);
+	FILE *f = fopen(path, "r");
+	for (size_t i = 0; f ? fgets(line, sizeof line, f) != NULL : i < sizeof first / sizeof first[0]; i++) {
+		if (f)
+			line[strcspn(line, "\n")] = 0;
+		else
+			strcpy(line, first[i]);
+		if (!plain_name(line) || app_find(line) || !(a = app_add(line)))
+			continue;
+		a->pinned = true;
+		if (strlen(ids) + strlen(line) + 2 < sizeof ids)
+			strcat(strcat(ids, " "), line);
+	}
+	if (f)
+		fclose(f);
+	apps_lookup(ids);
+}
+
+static void pins_save(void)
+{
+	char path[600];
+	snprintf(path, sizeof path, "%sdock", cfg.dir);
+	FILE *f = fopen(path, "w");
+	if (!f)
 		return;
-	struct toplevel *w = menu.item[i].win;
-	char cmd[200];
-	if (menu.item[i].act == ACT_NEW) {
-		/* by its desktop file, as the launcher would; else the id is the command's name */
-		snprintf(cmd, sizeof cmd, "gtk-launch %s >/dev/null 2>&1 || exec %s", menu.app, menu.app);
-		spawn(cmd, false);
+	for (int i = 1; i < dock.napps; i++)
+		if (dock.apps[i].pinned)
+			fprintf(f, "%s\n", dock.apps[i].id);
+	fclose(f);
+}
+
+/* --- the dock -------------------------------------------------------------- */
+
+static int dock_panel_h(void) { return DOCK_PAD + cfg.dock_icon + DOCK_DOT; }
+static int dock_h(void) { return DOCK_LABEL + dock_panel_h() + DOCK_EDGE; }
+/* The dock's surface is wider than its panel by this much on each side, so that the name
+ * over the first or last icon has room. */
+enum { DOCK_SIDE = 70 };
+
+/* What the dock shows, in order: the kept applications, then the other running ones in
+ * the order they were opened. Asks the compositor for another width when that changes. */
+static void dock_build(void)
+{
+	int n = 0;
+	for (int i = 0; i < dock.napps; i++)
+		if (dock.apps[i].pinned)
+			dock.shown[n++] = i;
+	for (struct toplevel *t = toplevels; t; t = t->next) {
+		struct app *a = app_find(t->app);
+		if (!a && (a = app_add(t->app)) && plain_name(t->app))
+			apps_lookup(t->app);
+		bool there = !a;
+		for (int i = 0; i < n && !there; i++)
+			there = &dock.apps[dock.shown[i]] == a;
+		if (!there)
+			dock.shown[n++] = (int)(a - dock.apps);
+	}
+	dock.nshown = n;
+	for (int i = 0; i < n; i++)
+		dock.apps[dock.shown[i]].x = DOCK_SIDE + DOCK_PAD + i * (cfg.dock_icon + DOCK_GAP);
+	int w = 2 * DOCK_SIDE + 2 * DOCK_PAD + n * cfg.dock_icon + (n - 1) * DOCK_GAP;
+	if (dock.layer && w != dock.asked) {
+		dock.asked = w;
+		zwlr_layer_surface_v1_set_size(dock.layer, (uint32_t)w, (uint32_t)dock_h());
+		wl_surface_commit(dock.surface);
+	}
+	if (dock.hover >= n)
+		dock.hover = -1;
+	dock.dirty = true;
+}
+
+/* The icon at this place of the dock's surface, as an index into shown[]; -1 for none. */
+static int dock_at(int x, int y)
+{
+	if (y < DOCK_LABEL)
+		return -1;
+	for (int i = 0; i < dock.nshown; i++) {
+		int x0 = dock.apps[dock.shown[i]].x;
+		if (x >= x0 - DOCK_GAP / 2 && x < x0 + cfg.dock_icon + DOCK_GAP / 2 + 1)
+			return i;
+	}
+	return -1;
+}
+
+static void draw_dock(void)
+{
+	if (!dock.dirty || !dock.surface || !dock.width || dock.width != dock.asked)
+		return;
+	int s = scale();
+	if (!load_fonts(s))
+		die("a font from bar.conf cannot be loaded");
+	int w = dock.width * s, h = dock_h() * s, icon = cfg.dock_icon * s;
+	struct buffer *b = buffer_get(dock.buffers, w, h);
+	if (!b)
+		return; /* stays dirty; drawn when a buffer comes back */
+	fill(b, PIXMAN_OP_SRC, 0, 0, w, h, &(pixman_color_t){0, 0, 0, 0});
+	int px = DOCK_SIDE * s, py = DOCK_LABEL * s, pw = w - 2 * DOCK_SIDE * s, ph = dock_panel_h() * s;
+	rounded(b, px, py, pw, ph, 16 * s, &cfg.dock_edge);
+	rounded(b, px + s, py + s, pw - 2 * s, ph - 2 * s, 15 * s, &cfg.dock_bg);
+	for (int i = 0; i < dock.nshown; i++) {
+		struct app *a = &dock.apps[dock.shown[i]];
+		int x = a->x * s, y = py + DOCK_PAD * s;
+		if (a->icon) {
+			pixman_transform_t t;
+			pixman_transform_init_scale(&t, pixman_double_to_fixed((double)pixman_image_get_width(a->icon) / icon),
+				pixman_double_to_fixed((double)pixman_image_get_height(a->icon) / icon));
+			pixman_image_set_transform(a->icon, &t);
+			pixman_image_composite32(PIXMAN_OP_OVER, a->icon, NULL, b->pix, 0, 0, 0, 0, x, y, icon, icon);
+		} else { /* no icon in the theme: a tile with the first letter */
+			char letter[8] = "";
+			const char *p = a->name;
+			utf8_next(&p);
+			snprintf(letter, sizeof letter, "%.*s", (int)(p - a->name), a->name);
+			rounded(b, x + 2 * s, y + 2 * s, icon - 4 * s, icon - 4 * s, 10 * s, &cfg.border);
+			draw_text(b->pix, font_bold, x + (icon - text_width(font_bold, letter)) / 2, y, icon, letter, &cfg.text);
+		}
+		if (window_of(a->id))
+			rounded(b, x + icon / 2 - 2 * s, y + icon + 2 * s, 4 * s, 4 * s, 2 * s, &cfg.text);
+	}
+	if (dock.hover >= 0 && !menu.open) { /* the name of the icon under the pointer, above it */
+		struct app *a = &dock.apps[dock.shown[dock.hover]];
+		int tw = text_width(font_ui, a->name), lw = tw + 24 * s, lh = 26 * s;
+		int lx = a->x * s + icon / 2 - lw / 2;
+		lx = lx < 0 ? 0 : lx + lw > w ? w - lw : lx;
+		if (lw <= w) {
+			rounded(b, lx, 2 * s, lw, lh, 7 * s, &cfg.dock_edge);
+			rounded(b, lx + s, 3 * s, lw - 2 * s, lh - 2 * s, 6 * s, &cfg.menu_bg);
+			draw_text(b->pix, font_ui, lx + 12 * s, 2 * s, lh, a->name, &cfg.text);
+		}
+	}
+	/* Clicks above the panel, where the names are shown, belong to the windows there. */
+	struct wl_region *panel = wl_compositor_create_region(compositor);
+	wl_region_add(panel, DOCK_SIDE, DOCK_LABEL, dock.width - 2 * DOCK_SIDE, dock_panel_h() + DOCK_EDGE);
+	wl_surface_set_input_region(dock.surface, panel);
+	wl_region_destroy(panel);
+	show_buffer(dock.surface, b, s);
+	dock.dirty = false;
+}
+
+/* --- the bar ---------------------------------------------------------------- */
+
+static struct seg *add(const char *text, int font, const pixman_color_t *colour, int gap)
+{
+	if (nseg == MAXSEG)
+		return &segs[MAXSEG - 1];
+	struct seg *s = &segs[nseg++];
+	memset(s, 0, sizeof *s);
+	snprintf(s->text, sizeof s->text, "%s", text);
+	s->font = font;
+	s->colour = colour;
+	s->gap = gap;
+	s->group = group;
+	s->title = -1;
+	return s;
+}
+
+/* Fill segs[]; returns how many of them belong to the left side. */
+static int build(void)
+{
+	char buf[80];
+	nseg = group = 0;
+	struct toplevel *w = active_window();
+	add(I_VOLA, 1, &cfg.text, 20)->title = 0;
+	group++;
+	truncate_chars(buf, sizeof buf, w ? app_name(w) : "Desktop", 24);
+	add(buf, 2, &cfg.text, 20)->title = 1;
+	for (int i = 0; i < ntitles; i++) {
+		group++;
+		add(titles[i].label, 0, &cfg.text, 20)->title = 2 + i;
+	}
+	int left = nseg;
+
+	group++;
+	add(I_BLUETOOTH, 1, bt_connected ? &cfg.text : &cfg.muted, GAP)->cmd = "bt-menu";
+	group++;
+	if (wired)
+		add(I_ETHERNET, 1, &cfg.text, GAP)->cmd = "wifi-menu";
+	if (wifi_present)
+		add(ssid[0] ? wifi_icons[wifi_level] : I_WIFI_OFF, 1, ssid[0] ? &cfg.text : &cfg.muted, GAP)->cmd = "wifi-menu";
+	group++;
+	if (volume >= 0)
+		add(muted ? I_MUTED : I_VOLUME, 1, muted ? &cfg.muted : &cfg.text, GAP)->volume = true;
+	group++;
+	if (battery >= 0) {
+		snprintf(buf, sizeof buf, "%d%%", battery);
+		add(buf, 0, battery <= 10 ? &cfg.critical : battery <= 20 ? &cfg.warn : &cfg.text, 5);
+		add(charging ? I_CHARGING : battery_icons[battery / 10], 1, &cfg.text, GAP);
+	}
+	group++;
+	time_t now = time(NULL);
+	struct tm *tm = localtime(&now);
+	char date[40], clock[40];
+	strftime(date, sizeof date, cfg.date, tm);
+	strftime(clock, sizeof clock, cfg.time, tm);
+	snprintf(buf, sizeof buf, "%s%s%s", date, date[0] ? "  " : "", clock);
+	for (char *p = buf; (p = strstr(p, "   "));) /* "%e" pads a day below ten */
+		memmove(p, p + 1, strlen(p));
+	add(buf, 0, &cfg.text, 0);
+	return left;
+}
+
+static struct fcft_font *font_of(const struct seg *s)
+{
+	return s->font == 1 ? font_icons : s->font == 2 ? font_bold : font_ui;
+}
+
+static bool seg_acts(const struct seg *s)
+{
+	return s->cmd || s->volume || s->title >= 0;
+}
+
+/* The item with an action at this x (buffer pixels), as its group number; -1 for none. */
+static int group_at(int x)
+{
+	int s = scale();
+	for (int i = 0; i < nseg; i++)
+		if (x >= segs[i].x0 - 8 * s && x < segs[i].x1 + 8 * s && seg_acts(&segs[i]))
+			return segs[i].group;
+	return -1;
+}
+
+/* The menu title at this x (logical pixels): 0 Vola, 1 the application, 2 and up; -1 for none. */
+static int title_at(int x)
+{
+	int g = group_at(x * scale());
+	for (int i = 0; i < nseg; i++)
+		if (segs[i].group == g && segs[i].title >= 0)
+			return segs[i].title;
+	return -1;
+}
+
+static void draw_bar(void)
+{
+	if (!dirty || !bar.surface || !bar.width)
+		return;
+	int s = scale();
+	if (!load_fonts(s))
+		die("a font from bar.conf cannot be loaded");
+	int w = bar.width * s, h = HEIGHT * s;
+	struct buffer *b = buffer_get(bar.buffers, w, h);
+	if (!b)
+		return; /* stays dirty; drawn when a buffer comes back */
+
+	int left = build();
+	int widths[MAXSEG], right_width = 0;
+	for (int i = 0; i < nseg; i++) {
+		widths[i] = text_width(font_of(&segs[i]), segs[i].text);
+		if (i >= left)
+			right_width += widths[i] + (i < nseg - 1 ? segs[i].gap * s : 0);
+	}
+	int right_start = w - MARGIN * s - right_width;
+	int x = MARGIN * s;
+	for (int i = 0; i < nseg; i++) {
+		if (i == left)
+			x = right_start;
+		segs[i].x0 = x;
+		segs[i].x1 = x + widths[i];
+		x = segs[i].x1 + segs[i].gap * s;
+		/* A menu title that would run into the right side is left out. */
+		if (i < left && i > 1 && segs[i].x1 + 16 * s > right_start) {
+			segs[i].x0 = segs[i].x1 = -100 * s;
+			segs[i].title = -1;
+		}
+	}
+
+	fill(b, PIXMAN_OP_SRC, 0, 0, w, h, &cfg.bar_bg);
+	/* The item under the pointer, and the title of the open menu, get a tile behind them. */
+	bar.hover = pointer_surface == bar.surface ? group_at(pointer_x * s) : -1;
+	for (int i = 0; i < nseg; i++) {
+		bool lit = (bar.hover >= 0 && segs[i].group == bar.hover) || (menu.open && segs[i].title >= 0 && segs[i].title == menu.title);
+		if (!lit || segs[i].x1 < 0)
+			continue;
+		int x0 = segs[i].x0, x1 = segs[i].x1;
+		for (int j = i + 1; j < nseg && segs[j].group == segs[i].group; j++, i++)
+			x1 = segs[j].x1;
+		rounded(b, x0 - 8 * s, 3 * s, x1 - x0 + 16 * s, h - 6 * s, 5 * s, &cfg.dock_edge);
+	}
+	for (int i = 0; i < nseg; i++)
+		if (segs[i].x1 >= 0)
+			draw_text(b->pix, font_of(&segs[i]), segs[i].x0, 0, h, segs[i].text, segs[i].colour);
+
+	/* For tests: where each item is, in logical pixels, so a script can point at it. */
+	const char *dump = getenv("VOLA_BAR_DUMP");
+	FILE *f = dump ? fopen(dump, "w") : NULL;
+	if (f) {
+		for (int i = 0; i < nseg; i++)
+			fprintf(f, "bar %d %d %s\n", segs[i].x0 / s, segs[i].x1 / s, segs[i].font == 1 ? "icon" : segs[i].text);
+		for (int i = 0; i < dock.nshown; i++)
+			fprintf(f, "dock %d %d %s\n", dock.apps[dock.shown[i]].x, dock.width, dock.apps[dock.shown[i]].id);
+		for (int d = 0; d < menu.depth; d++)
+			for (int i = 0; i < menu.level[d].n; i++)
+				fprintf(f, "menu %d %d %d %d %d %s\n", d, menu.level[d].x, menu.level[d].y, menu.level[d].w, i,
+					menu.level[d].items[i].separator ? "-" : menu.level[d].items[i].label);
+		fclose(f);
+	}
+	show_buffer(bar.surface, b, s);
+	dirty = false;
+}
+
+/* --- an application's own menu, over D-Bus ---------------------------------- */
+
+/* A label as the dbusmenu interface gives it: "_" marks the key letter, "__" is one "_". */
+static void plain_label(char *out, size_t size, const char *in)
+{
+	size_t n = 0;
+	for (; *in && n < size - 1; in++) {
+		if (*in == '_' && in[1] != '_')
+			continue;
+		if (*in == '_')
+			in++;
+		out[n++] = *in;
+	}
+	out[n] = 0;
+}
+
+/* One part of a shortcut added to the text: "Control" + "t" gives "Ctrl+T". */
+static void shortcut_add(char *out, size_t size, const char *key)
+{
+	size_t n = strlen(out);
+	if (!strcmp(key, "Control"))
+		key = "Ctrl";
+	snprintf(out + n, size - n, "%s%s", n ? "+" : "", key);
+	if (!key[1] && out[0])
+		out[strlen(out) - 1] = (char)toupper((unsigned char)key[0]);
+}
+
+/* One line from a GetLayout answer: (id, properties, children). False for a hidden one. */
+static bool item_parse(DBusMessageIter *line, struct item *it)
+{
+	memset(it, 0, sizeof *it);
+	it->act = ACT_DBUS;
+	it->enabled = true;
+	bool visible = true;
+	if (dbus_message_iter_get_arg_type(line) != DBUS_TYPE_INT32)
+		return false;
+	dbus_message_iter_get_basic(line, &it->id);
+	if (!dbus_message_iter_next(line) || dbus_message_iter_get_arg_type(line) != DBUS_TYPE_ARRAY)
+		return false;
+	DBusMessageIter props;
+	for (dbus_message_iter_recurse(line, &props); dbus_message_iter_get_arg_type(&props) == DBUS_TYPE_DICT_ENTRY;
+			dbus_message_iter_next(&props)) {
+		DBusMessageIter entry, value;
+		const char *key = "", *text = "";
+		dbus_message_iter_recurse(&props, &entry);
+		if (dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_STRING)
+			continue;
+		dbus_message_iter_get_basic(&entry, &key);
+		if (!dbus_message_iter_next(&entry) || dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_VARIANT)
+			continue;
+		dbus_message_iter_recurse(&entry, &value);
+		int type = dbus_message_iter_get_arg_type(&value);
+		dbus_bool_t flag = TRUE;
+		dbus_int32_t number = 0;
+		if (type == DBUS_TYPE_STRING)
+			dbus_message_iter_get_basic(&value, &text);
+		else if (type == DBUS_TYPE_BOOLEAN)
+			dbus_message_iter_get_basic(&value, &flag);
+		else if (type == DBUS_TYPE_INT32)
+			dbus_message_iter_get_basic(&value, &number);
+		if (!strcmp(key, "label")) {
+			plain_label(it->label, sizeof it->label, text);
+		} else if (!strcmp(key, "enabled")) {
+			it->enabled = flag;
+		} else if (!strcmp(key, "visible")) {
+			visible = flag;
+		} else if (!strcmp(key, "type")) {
+			it->separator = !strcmp(text, "separator");
+		} else if (!strcmp(key, "toggle-state")) {
+			it->checked = number == 1;
+		} else if (!strcmp(key, "children-display")) {
+			it->submenu = !strcmp(text, "submenu");
+		} else if (!strcmp(key, "shortcut") && type == DBUS_TYPE_ARRAY) { /* the first of them: an array of strings */
+			DBusMessageIter combos, keys;
+			dbus_message_iter_recurse(&value, &combos);
+			if (dbus_message_iter_get_arg_type(&combos) == DBUS_TYPE_ARRAY)
+				for (dbus_message_iter_recurse(&combos, &keys); dbus_message_iter_get_arg_type(&keys) == DBUS_TYPE_STRING;
+						dbus_message_iter_next(&keys)) {
+					dbus_message_iter_get_basic(&keys, &text);
+					shortcut_add(it->shortcut, sizeof it->shortcut, text);
+				}
+		}
+	}
+	return visible;
+}
+
+/* The lines under one item of the focused window's menu (0 is its root), without their
+ * own children. Returns how many there are. The application has 400 ms to answer.
+ * shortcut: the call blocks; the bar stands still that long if the application hangs. */
+static int layout_fetch(int parent, struct item *out)
+{
+	if (!bus || !menu_service[0])
+		return 0;
+	DBusMessage *m = dbus_message_new_method_call(menu_service, menu_path, "com.canonical.dbusmenu", "GetLayout");
+	if (!m)
+		return 0;
+	DBusMessageIter args, none;
+	dbus_int32_t id = parent, depth = 1;
+	dbus_message_iter_init_append(m, &args);
+	dbus_message_iter_append_basic(&args, DBUS_TYPE_INT32, &id);
+	dbus_message_iter_append_basic(&args, DBUS_TYPE_INT32, &depth);
+	dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "s", &none);
+	dbus_message_iter_close_container(&args, &none);
+	DBusMessage *r = dbus_connection_send_with_reply_and_block(bus, m, 400, NULL);
+	dbus_message_unref(m);
+	if (!r)
+		return 0;
+	int n = 0;
+	DBusMessageIter top, root, kids;
+	if (dbus_message_iter_init(r, &top) && dbus_message_iter_next(&top) &&
+			dbus_message_iter_get_arg_type(&top) == DBUS_TYPE_STRUCT) {
+		dbus_message_iter_recurse(&top, &root);
+		if (dbus_message_iter_next(&root) && dbus_message_iter_next(&root) &&
+				dbus_message_iter_get_arg_type(&root) == DBUS_TYPE_ARRAY)
+			for (dbus_message_iter_recurse(&root, &kids);
+					dbus_message_iter_get_arg_type(&kids) == DBUS_TYPE_VARIANT && n < MAXITEM;
+					dbus_message_iter_next(&kids)) {
+				DBusMessageIter variant, line;
+				dbus_message_iter_recurse(&kids, &variant);
+				if (dbus_message_iter_get_arg_type(&variant) != DBUS_TYPE_STRUCT)
+					continue;
+				dbus_message_iter_recurse(&variant, &line);
+				/* Hidden lines leave separators at the top or side by side: those go too. */
+				if (item_parse(&line, &out[n]) && !(out[n].separator && (!n || out[n - 1].separator)))
+					n++;
+			}
+	}
+	if (n && out[n - 1].separator)
+		n--;
+	dbus_message_unref(r);
+	return n;
+}
+
+/* Tell the application that a menu is about to open (it may fill it only then), or that
+ * a line was chosen. */
+static void menu_tell(int item, bool chosen)
+{
+	if (!bus || !menu_service[0])
+		return;
+	DBusMessage *m = dbus_message_new_method_call(menu_service, menu_path, "com.canonical.dbusmenu",
+		chosen ? "Event" : "AboutToShow");
+	if (!m)
+		return;
+	dbus_int32_t id = item, zero = 0;
+	dbus_uint32_t now = (dbus_uint32_t)time(NULL);
+	const char *what = "clicked";
+	DBusMessageIter args, data;
+	dbus_message_iter_init_append(m, &args);
+	dbus_message_iter_append_basic(&args, DBUS_TYPE_INT32, &id);
+	if (chosen) {
+		dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &what);
+		dbus_message_iter_open_container(&args, DBUS_TYPE_VARIANT, "i", &data);
+		dbus_message_iter_append_basic(&data, DBUS_TYPE_INT32, &zero);
+		dbus_message_iter_close_container(&args, &data);
+		dbus_message_iter_append_basic(&args, DBUS_TYPE_UINT32, &now);
+		dbus_message_set_no_reply(m, TRUE);
+		dbus_connection_send(bus, m, NULL);
+		dbus_connection_flush(bus);
+	} else {
+		DBusMessage *r = dbus_connection_send_with_reply_and_block(bus, m, 400, NULL);
+		if (r)
+			dbus_message_unref(r);
+	}
+	dbus_message_unref(m);
+}
+
+/* The titles beside the application's name: its own menus if it publishes them, else
+ * File and, with a window, Window. */
+static void titles_update(void)
+{
+	static struct item got[MAXITEM];
+	ntitles = 0;
+	int n = layout_fetch(0, got);
+	for (int i = 0; i < n && ntitles < MAXTITLE; i++) {
+		if (got[i].separator || !got[i].label[0])
+			continue;
+		snprintf(titles[ntitles].label, sizeof titles[ntitles].label, "%s", got[i].label);
+		titles[ntitles++].id = got[i].id;
+	}
+	titles_dbus = ntitles > 0;
+	if (!titles_dbus) {
+		strcpy(titles[ntitles++].label, "File");
+		if (active_window())
+			strcpy(titles[ntitles++].label, "Window");
+	}
+	dirty = true;
+}
+
+/* vola-wm keeps the focused window's menu address in a file: "service path", or an empty line. */
+static void menu_address(void)
+{
+	char line[300] = "";
+	menu_service[0] = menu_path[0] = 0;
+	read_line(menu_file, line, sizeof line);
+	char *path = strchr(line, ' ');
+	if (path) {
+		*path++ = 0;
+		if (dbus_validate_bus_name(line, NULL) && dbus_validate_path(path, NULL) &&
+				strlen(line) < sizeof menu_service && strlen(path) < sizeof menu_path) {
+			strcpy(menu_service, line);
+			strcpy(menu_path, path);
+		}
+	}
+	titles_update();
+}
+
+/* The session bus. Firefox publishes its menu only while somebody owns the name of the
+ * menu registrar, so the bar takes it; windows are not registered there on Wayland (the
+ * compositor is told instead), so a call to it gets an empty answer. */
+static int bus_open(void)
+{
+	int fd = -1;
+	bus = dbus_bus_get_private(DBUS_BUS_SESSION, NULL);
+	if (!bus)
+		return -1;
+	dbus_connection_set_exit_on_disconnect(bus, FALSE);
+	dbus_bus_request_name(bus, "com.canonical.AppMenu.Registrar", DBUS_NAME_FLAG_DO_NOT_QUEUE, NULL);
+	dbus_bus_add_match(bus, "type='signal',interface='com.canonical.dbusmenu',member='LayoutUpdated'", NULL);
+	dbus_connection_flush(bus);
+	if (!dbus_connection_get_unix_fd(bus, &fd))
+		return -1;
+	return fd;
+}
+
+/* What came in on the bus. Returns false when the bus is gone. */
+static bool bus_read(void)
+{
+	dbus_connection_read_write(bus, 0);
+	bool changed = false;
+	for (DBusMessage *m; (m = dbus_connection_pop_message(bus)); dbus_message_unref(m)) {
+		const char *sender = dbus_message_get_sender(m), *path = dbus_message_get_path(m);
+		if (dbus_message_is_signal(m, "com.canonical.dbusmenu", "LayoutUpdated")) {
+			/* shortcut: compared with the unique name the application gave (Firefox does). One
+			 * that gives a well-known name gets its titles read only when it takes the focus. */
+			changed |= sender && path && !strcmp(sender, menu_service) && !strcmp(path, menu_path);
+		} else if (dbus_message_get_type(m) == DBUS_MESSAGE_TYPE_METHOD_CALL && !dbus_message_get_no_reply(m)) {
+			bool ours = dbus_message_has_interface(m, "com.canonical.AppMenu.Registrar") &&
+				(dbus_message_has_member(m, "RegisterWindow") || dbus_message_has_member(m, "UnregisterWindow"));
+			DBusMessage *r = ours ? dbus_message_new_method_return(m) :
+				dbus_message_new_error(m, DBUS_ERROR_UNKNOWN_METHOD, "vola-bar has no such method");
+			if (r) {
+				dbus_connection_send(bus, r, NULL);
+				dbus_message_unref(r);
+			}
+		}
+	}
+	if (changed && !menu.open)
+		titles_update();
+	if (dbus_connection_get_is_connected(bus))
+		return true;
+	dbus_connection_close(bus);
+	dbus_connection_unref(bus);
+	bus = NULL;
+	return false;
+}
+
+/* --- menus ------------------------------------------------------------------ */
+
+static struct item *item_add(struct level *l, const char *label, enum act act)
+{
+	static struct item spare;
+	struct item *it = l->n < MAXITEM ? &l->items[l->n++] : &spare;
+	memset(it, 0, sizeof *it);
+	snprintf(it->label, sizeof it->label, "%s", label);
+	it->act = act;
+	it->enabled = true;
+	return it;
+}
+static void item_run(struct level *l, const char *label, const char *cmd)
+{
+	struct item *it = item_add(l, label, ACT_RUN);
+	snprintf(it->arg, sizeof it->arg, "%s", cmd);
+}
+static void item_sep(struct level *l)
+{
+	if (l->n && !l->items[l->n - 1].separator)
+		item_add(l, "", ACT_NONE)->separator = true;
+}
+/* The windows of w's application, the focused one ticked. */
+static void item_windows(struct level *l, struct toplevel *w)
+{
+	for (struct toplevel *u = toplevels; u; u = u->next) {
+		if (!same_app(u, w))
+			continue;
+		char title[96];
+		truncate_chars(title, sizeof title, u->title[0] ? u->title : u->app, 44);
+		struct item *it = item_add(l, title, ACT_SHOW);
+		it->win = u;
+		it->checked = u->active;
+	}
+}
+
+/* Fill the menu of a bar title: 0 Vola, 1 the application, 2 and up the titles after it. */
+static void menu_fill(int title, struct level *l)
+{
+	struct toplevel *w = active_window();
+	struct item *it;
+	char label[96];
+	l->n = 0;
+	if (title == 0) {
+		item_run(l, "About This Computer", "vola-settings About");
+		item_sep(l);
+		item_run(l, "System Settings…", "vola-settings");
+		item_run(l, "Applications…", cfg.launcher);
+		item_sep(l);
+		/* The same command as Super+L in wm.conf. */
+		item_run(l, "Lock Screen", "swaylock -f && wlopm --off \\* && sleep 1 && wlopm --on \\*");
+		snprintf(l->items[l->n - 1].shortcut, sizeof l->items[0].shortcut, "Super+L");
+		item_run(l, "Sleep", "doas zzz");
+		item_run(l, "Restart…", "doas reboot");
+		item_run(l, "Shut Down…", "doas poweroff");
+		item_sep(l);
+		item_run(l, "Log Out", "pkill -x vola-wm");
+	} else if (title >= 2 && titles_dbus) {
+		menu_tell(titles[title - 2].id, false);
+		l->n = layout_fetch(titles[title - 2].id, l->items);
+	} else if (!w) { /* the desktop: its name's menu and File are the same */
+		item_run(l, "New Files Window", "pcmanfm");
+		item_run(l, "New Terminal Window", "foot");
+	} else if (title == 1) {
+		it = item_add(l, "New Window", ACT_NEW);
+		snprintf(it->arg, sizeof it->arg, "%s", w->app);
+		item_sep(l);
+		snprintf(label, sizeof label, "Hide %.60s", app_name(w));
+		item_add(l, label, ACT_HIDE)->win = w;
+		item_sep(l);
+		snprintf(label, sizeof label, "Quit %.60s", app_name(w));
+		item_add(l, label, ACT_CLOSE_ALL)->win = w;
+	} else if (title == 2) { /* File */
+		it = item_add(l, "New Window", ACT_NEW);
+		snprintf(it->arg, sizeof it->arg, "%s", w->app);
+		item_sep(l);
+		it = item_add(l, "Close Window", ACT_CLOSE);
+		it->win = w;
+		strcpy(it->shortcut, "Super+Q");
+	} else { /* Window */
+		it = item_add(l, "Minimize", ACT_MINIMIZE);
+		it->win = w;
+		strcpy(it->shortcut, "Super+Down");
+		it = item_add(l, w->maximized ? "Zoom Back" : "Zoom", ACT_MAXIMIZE);
+		it->win = w;
+		strcpy(it->shortcut, "Super+Up");
+		item_sep(l);
+		item_windows(l, w);
+	}
+}
+
+/* The menu of a right click on a dock icon. */
+static void menu_fill_dock(struct app *a, struct level *l)
+{
+	struct toplevel *w = window_of(a->id);
+	struct item *it;
+	l->n = 0;
+	if (w)
+		item_windows(l, w);
+	item_sep(l);
+	it = item_add(l, a == dock.apps ? "Open" : w ? "New Window" : "Open", ACT_NEW);
+	snprintf(it->arg, sizeof it->arg, "%s", a->id);
+	if (a == dock.apps) /* the grid of applications stays */
+		return;
+	item_sep(l);
+	it = item_add(l, a->pinned ? "Remove from Dock" : "Keep in Dock", a->pinned ? ACT_UNPIN : ACT_PIN);
+	snprintf(it->arg, sizeof it->arg, "%s", a->id);
+	if (!w)
+		return;
+	item_sep(l);
+	item_add(l, "Hide", ACT_HIDE)->win = w;
+	item_add(l, "Quit", ACT_CLOSE_ALL)->win = w;
+}
+
+static int item_h(const struct item *it) { return it->separator ? SEP_H : ITEM_H; }
+
+/* The top of line i inside its level. */
+static int item_y(const struct level *l, int i)
+{
+	int y = MENU_PAD;
+	for (int k = 0; k < i; k++)
+		y += item_h(&l->items[k]);
+	return y;
+}
+
+static void level_close(struct level *l)
+{
+	if (l->sub)
+		wl_subsurface_destroy(l->sub);
+	if (l->surface)
+		wl_surface_destroy(l->surface);
+	buffer_free(&l->buffers[0]);
+	buffer_free(&l->buffers[1]);
+	l->sub = NULL;
+	l->surface = NULL;
+}
+
+static void menu_close(void)
+{
+	for (int d = 0; d < MAXLEVEL; d++)
+		level_close(&menu.level[d]);
+	if (menu.viewport)
+		wp_viewport_destroy(menu.viewport);
+	if (menu.layer)
+		zwlr_layer_surface_v1_destroy(menu.layer);
+	if (menu.surface)
+		wl_surface_destroy(menu.surface);
+	if (pointer_surface == menu.surface)
+		pointer_surface = NULL;
+	menu.viewport = NULL;
+	menu.layer = NULL;
+	menu.surface = NULL;
+	menu.open = false;
+	menu.depth = menu.w = menu.h = 0;
+	menu.title = -1;
+	dirty = dock.dirty = true;
+}
+
+/* Size a level by its lines; lines that would not fit on the screen are dropped.
+ * shortcut: no scrolling. A menu longer than the screen (a long history) loses its end. */
+static void level_size(struct level *l)
+{
+	int s = scale(), label = 0, keys = 0;
+	if (!load_fonts(s))
+		return;
+	l->h = 2 * MENU_PAD;
+	for (int i = 0; i < l->n; i++) {
+		if (menu.h && l->h + item_h(&l->items[i]) > menu.h - HEIGHT - 8) {
+			l->n = i;
+			break;
+		}
+		l->h += item_h(&l->items[i]);
+		int w = text_width(font_ui, l->items[i].label), k = text_width(font_ui, l->items[i].shortcut);
+		label = w > label ? w : label;
+		keys = k > keys ? k : keys;
+	}
+	l->w = label / s + (keys ? keys / s + 28 : 0) + 2 * MENU_SIDE + 12;
+	l->w = l->w < MENU_MIN ? MENU_MIN : l->w > MENU_MAX ? MENU_MAX : l->w;
+	l->hover = -1;
+}
+
+/* Put level d where it belongs and give it a surface: the first under its title or over
+ * its dock icon, a submenu beside the line it hangs from, all of them inside the screen. */
+static void level_place(int d)
+{
+	struct level *l = &menu.level[d];
+	if (!menu.w || !l->n)
+		return;
+	level_size(l);
+	if (d == 0 && menu.title >= 0) {
+		l->x = menu.ax;
+		l->y = menu.ay;
+	} else if (d == 0) {
+		l->x = menu.ax - l->w / 2; /* over the dock */
+		l->y = menu.h - dock_panel_h() - DOCK_EDGE - 6 - l->h;
+	} else {
+		struct level *p = &menu.level[d - 1];
+		l->x = p->x + p->w - 3;
+		if (l->x + l->w > menu.w - 4)
+			l->x = p->x - l->w + 3;
+		l->y = p->y + item_y(p, l->from) - MENU_PAD;
+	}
+	l->x = l->x + l->w > menu.w - 4 ? menu.w - 4 - l->w : l->x;
+	l->x = l->x < 4 ? 4 : l->x;
+	l->y = l->y + l->h > menu.h - 4 ? menu.h - 4 - l->h : l->y;
+	l->y = l->y < 4 ? 4 : l->y;
+	if (!l->surface) {
+		l->surface = wl_compositor_create_surface(compositor);
+		l->sub = wl_subcompositor_get_subsurface(subcompositor, l->surface, menu.surface);
+		wl_subsurface_set_desync(l->sub);
+		/* Every click goes to the see-through surface behind, which knows where it is. */
+		struct wl_region *none = wl_compositor_create_region(compositor);
+		wl_surface_set_input_region(l->surface, none);
+		wl_region_destroy(none);
+	}
+	wl_subsurface_set_position(l->sub, l->x, l->y);
+	wl_surface_commit(menu.surface); /* the place takes effect with the parent */
+	l->dirty = dirty = true;
+}
+
+static void draw_level(struct level *l)
+{
+	if (!l->dirty || !l->surface)
+		return;
+	int s = scale(), w = l->w * s, h = l->h * s;
+	struct buffer *b = buffer_get(l->buffers, w, h);
+	if (!b)
+		return;
+	fill(b, PIXMAN_OP_SRC, 0, 0, w, h, &(pixman_color_t){0, 0, 0, 0});
+	rounded(b, 0, 0, w, h, 9 * s, &cfg.dock_edge);
+	rounded(b, s, s, w - 2 * s, h - 2 * s, 8 * s, &cfg.menu_bg);
+	int y = MENU_PAD * s;
+	for (int i = 0; i < l->n; i++) {
+		const struct item *it = &l->items[i];
+		int ih = item_h(it) * s;
+		if (it->separator) {
+			fill(b, PIXMAN_OP_OVER, 12 * s, y + ih / 2, w - 24 * s, s, &cfg.dock_edge);
+			y += ih;
+			continue;
+		}
+		bool lit = i == l->hover && it->enabled;
+		const pixman_color_t *c = lit ? &cfg.white : it->enabled ? &cfg.text : &cfg.muted;
+		if (lit)
+			rounded(b, 5 * s, y, w - 10 * s, ih, 5 * s, &cfg.accent);
+		if (it->checked)
+			draw_text(b->pix, font_ui, 8 * s, y, ih, "✓", c);
+		draw_text(b->pix, font_ui, MENU_SIDE * s, y, ih, it->label, c);
+		if (it->submenu)
+			draw_text(b->pix, font_ui, w - 16 * s, y, ih, "›", c);
+		else if (it->shortcut[0])
+			draw_text(b->pix, font_ui, w - 14 * s - text_width(font_ui, it->shortcut), y, ih, it->shortcut,
+				lit ? &cfg.white : &cfg.muted);
+		y += ih;
+	}
+	show_buffer(l->surface, b, s);
+	l->dirty = false;
+}
+
+static void draw_menu(void)
+{
+	for (int d = 0; d < menu.depth; d++)
+		draw_level(&menu.level[d]);
+}
+
+static void menu_configure(void *data, struct zwlr_layer_surface_v1 *layer, uint32_t serial, uint32_t w, uint32_t h)
+{
+	zwlr_layer_surface_v1_ack_configure(layer, serial);
+	menu.w = (int)w;
+	menu.h = (int)h;
+	static struct wl_buffer *clear;
+	if (!clear)
+		clear = wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(pixel_manager, 0, 0, 0, 0);
+	wl_surface_attach(menu.surface, clear, 0, 0);
+	wp_viewport_set_destination(menu.viewport, (int32_t)w, (int32_t)h);
+	wl_surface_damage_buffer(menu.surface, 0, 0, INT32_MAX, INT32_MAX);
+	wl_surface_commit(menu.surface);
+	for (int d = 0; d < menu.depth; d++)
+		level_place(d);
+}
+static void menu_closed(void *data, struct zwlr_layer_surface_v1 *layer)
+{
+	menu_close();
+}
+static const struct zwlr_layer_surface_v1_listener menu_listener = {menu_configure, menu_closed};
+
+/* Show level 0, which the caller has filled: under a bar title, or over the dock at ax.
+ * A see-through surface over the whole screen comes first; it takes every click while
+ * the menu is open, so one beside the menu closes it. It costs one pixel of memory. */
+static void menu_show(int title, int ax, int ay)
+{
+	struct level *l = &menu.level[0];
+	for (int d = 1; d < MAXLEVEL; d++)
+		level_close(&menu.level[d]);
+	if (!l->n || !pixel_manager || !viewporter || !subcompositor || !bar.out) {
+		menu_close();
 		return;
 	}
-	if (!is_window(w) || strcmp(w->app, menu.app))
+	menu.open = true;
+	menu.depth = 1;
+	menu.title = title;
+	menu.ax = ax;
+	menu.ay = ay;
+	dirty = dock.dirty = true;
+	if (menu.surface) {
+		level_place(0);
 		return;
-	switch (menu.item[i].act) {
-	case ACT_SHOW: show(w); break;
-	case ACT_MINIMIZE:
-		if (w->minimized)
+	}
+	menu.surface = wl_compositor_create_surface(compositor);
+	menu.layer = zwlr_layer_shell_v1_get_layer_surface(shell, menu.surface, bar.out->wl,
+		ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "menu");
+	zwlr_layer_surface_v1_add_listener(menu.layer, &menu_listener, NULL);
+	zwlr_layer_surface_v1_set_anchor(menu.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
+		ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+	zwlr_layer_surface_v1_set_exclusive_zone(menu.layer, -1);
+	menu.viewport = wp_viewporter_get_viewport(viewporter, menu.surface);
+	wl_surface_commit(menu.surface);
+}
+
+/* Open the menu of a bar title, or close it if it is the open one. */
+static void menu_title(int title)
+{
+	if (menu.open && menu.title == title) {
+		menu_close();
+		return;
+	}
+	int x = 0;
+	for (int i = 0; i < nseg; i++)
+		if (segs[i].title == title)
+			x = segs[i].x0 / scale() - 10;
+	menu_fill(title, &menu.level[0]);
+	menu.dbus = title >= 2 && titles_dbus;
+	menu_show(title, x, HEIGHT);
+}
+
+/* The level and the line at this place of the screen; -1 beside every menu. A place on a
+ * menu's edge or on a separator gives the level and line -1. */
+static int level_at(int x, int y, int *line)
+{
+	for (int d = menu.depth - 1; d >= 0; d--) {
+		const struct level *l = &menu.level[d];
+		if (x < l->x || x >= l->x + l->w || y < l->y || y >= l->y + l->h)
+			continue;
+		*line = -1;
+		for (int i = 0, top = l->y + MENU_PAD; i < l->n; top += item_h(&l->items[i]), i++)
+			if (y >= top && y < top + item_h(&l->items[i]) && !l->items[i].separator)
+				*line = i;
+		return d;
+	}
+	return -1;
+}
+
+static void menu_motion(void)
+{
+	int line = -1, d = level_at(pointer_x, pointer_y, &line);
+	if (d < 0) { /* along the bar, the menu follows the pointer from title to title */
+		int t = menu.title >= 0 && pointer_y < HEIGHT ? title_at(pointer_x) : -1;
+		if (t >= 0 && t != menu.title)
+			menu_title(t);
+		return;
+	}
+	struct level *l = &menu.level[d];
+	if (l->hover == line)
+		return;
+	l->hover = line;
+	l->dirty = true;
+	/* An open submenu stays only while its own line is the one under the pointer. */
+	if (menu.depth > d + 1 && menu.level[d + 1].from != line) {
+		for (int k = d + 1; k < menu.depth; k++)
+			level_close(&menu.level[k]);
+		menu.depth = d + 1;
+	}
+	if (line >= 0 && l->items[line].submenu && l->items[line].enabled && menu.depth == d + 1 && d + 1 < MAXLEVEL) {
+		struct level *sub = &menu.level[d + 1];
+		menu_tell(l->items[line].id, false);
+		sub->n = layout_fetch(l->items[line].id, sub->items);
+		if (!sub->n)
+			return;
+		sub->from = line;
+		menu.depth = d + 2;
+		level_place(d + 1);
+	}
+}
+
+/* Do what a menu line says. Windows may have closed since the menu opened. */
+static void act(const struct item *it)
+{
+	struct toplevel *w = is_window(it->win) ? it->win : NULL;
+	struct app *a = app_find(it->arg);
+	switch (it->act) {
+	case ACT_DBUS: menu_tell(it->id, true); break;
+	case ACT_RUN: spawn(it->arg, false); break;
+	case ACT_NEW:
+		if (a == dock.apps)
+			spawn(cfg.launcher, false);
+		else if (a ? a->exec[0] : plain_name(it->arg))
+			spawn(a ? a->exec : it->arg, false);
+		break;
+	case ACT_PIN:
+	case ACT_UNPIN:
+		if (a) {
+			a->pinned = it->act == ACT_PIN;
+			pins_save();
+			dock_build();
+		}
+		break;
+	case ACT_SHOW:
+		if (w)
 			show(w);
-		else
+		break;
+	case ACT_MINIMIZE:
+		if (w)
 			zwlr_foreign_toplevel_handle_v1_set_minimized(w->handle);
 		break;
 	case ACT_MAXIMIZE:
-		if (w->maximized)
+		if (w && w->maximized)
 			zwlr_foreign_toplevel_handle_v1_unset_maximized(w->handle);
-		else
+		else if (w)
 			zwlr_foreign_toplevel_handle_v1_set_maximized(w->handle);
-		show(w);
 		break;
-	case ACT_CLOSE: zwlr_foreign_toplevel_handle_v1_close(w->handle); break;
+	case ACT_CLOSE:
+		if (w)
+			zwlr_foreign_toplevel_handle_v1_close(w->handle);
+		break;
+	case ACT_HIDE:
 	case ACT_CLOSE_ALL:
-		for (struct toplevel *u = toplevels; u; u = u->next)
-			if (same_app(u, w))
+		for (struct toplevel *u = toplevels; w && u; u = u->next) {
+			if (!same_app(u, w))
+				continue;
+			if (it->act == ACT_HIDE)
+				zwlr_foreign_toplevel_handle_v1_set_minimized(u->handle);
+			else
 				zwlr_foreign_toplevel_handle_v1_close(u->handle);
+		}
 		break;
 	default: break;
 	}
 }
 
-/* Left: focus a window (the focused one is minimized instead; with several windows of
- * one application, the next of them comes forward), run an item's command, mute.
- * Middle: close a window. Right: a window's menu, the sound menu, an item's own menu;
- * on the launcher button and on the empty bar, the desktop menu. */
-static void click(int x, uint32_t button)
+/* A click while a menu is open: on a line, it is done; anywhere else, the menu closes. */
+static void click_menu(void)
 {
-	int g = group_at(x * bar.out->scale);
+	int line = -1, d = level_at(pointer_x, pointer_y, &line);
+	if (d >= 0 && line < 0)
+		return;
+	if (d >= 0 && (!menu.level[d].items[line].enabled || menu.level[d].items[line].submenu))
+		return;
+	struct item chosen = {0};
+	if (d >= 0)
+		chosen = menu.level[d].items[line];
+	menu_close();
+	act(&chosen);
+}
+
+/* --- clicks ---------------------------------------------------------------- */
+
+/* The bar. Left click: a title's menu, an item's command, mute. Right click on the
+ * volume: the sound menu. */
+static void click_bar(uint32_t button)
+{
+	int g = group_at(pointer_x * scale());
 	for (int i = 0; i < nseg; i++) {
 		struct seg *s = &segs[i];
 		if (s->group != g)
 			continue;
-		if (s->win && button == BTN_MIDDLE) {
-			zwlr_foreign_toplevel_handle_v1_close(s->win->handle);
-		} else if (s->win && button == BTN_RIGHT) {
-			menu_open(s->win);
-		} else if (s->win && button == BTN_LEFT && s->win->active && app_count(s->win) > 1) {
-			show(app_next(s->win));
-		} else if (s->win && button == BTN_LEFT && s->win->active) {
-			zwlr_foreign_toplevel_handle_v1_set_minimized(s->win->handle);
-		} else if (s->win && button == BTN_LEFT) {
-			show(s->win);
-		} else if (s->volume && button == BTN_LEFT) {
+		if (s->title >= 0 && button == BTN_LEFT)
+			menu_title(s->title);
+		else if (s->volume && button == BTN_LEFT)
 			set_volume("set-mute @DEFAULT_AUDIO_SINK@ toggle");
-		} else if (s->volume && button == BTN_RIGHT) {
+		else if (s->volume && button == BTN_RIGHT)
 			spawn("sound-menu", true);
-		} else if (s->cmd == cfg.launcher && button == BTN_LEFT) {
-			spawn(s->cmd, false);
-		} else if (s->cmd == cfg.launcher && button == BTN_RIGHT) {
-			spawn("desktop-menu", true);
-		} else if (s->cmd && (button == BTN_LEFT || button == BTN_RIGHT)) {
+		else if (s->cmd && (button == BTN_LEFT || button == BTN_RIGHT))
 			spawn(s->cmd, true);
-		}
 		return;
 	}
-	if (button == BTN_RIGHT)
-		spawn("desktop-menu", true);
 }
 
-/* Redraw when the pointer has moved onto another item, or off one. */
-static void hover_changed(void)
+/* The dock. Left click: start the application, or bring its window forward; on the
+ * focused application, its next window. Middle click: another window. Right click: its menu. */
+static void click_dock(uint32_t button)
 {
-	int now = bar.pointer_inside && bar.out ? group_at(bar.pointer_x * bar.out->scale) : -1;
+	int i = dock_at(pointer_x, pointer_y);
+	if (i < 0)
+		return;
+	struct app *a = &dock.apps[dock.shown[i]];
+	struct toplevel *w = window_of(a->id);
+	if (button == BTN_RIGHT) {
+		menu_fill_dock(a, &menu.level[0]);
+		menu.dbus = false;
+		/* over the icon: the dock is centred on the bar's screen */
+		menu_show(-1, (bar.width - dock.width) / 2 + a->x + cfg.dock_icon / 2, -1);
+	} else if (button == BTN_MIDDLE || !w || a == dock.apps) {
+		struct item it = {.act = ACT_NEW};
+		snprintf(it.arg, sizeof it.arg, "%s", a->id);
+		act(&it);
+	} else if (button == BTN_LEFT) {
+		w = app_shown(w);
+		show(w->active && app_count(w) > 1 ? app_next(w) : w);
+	}
+}
+
+/* Redraw what the pointer's move changes: the tile under it on the bar, the name over a
+ * dock icon, the lit line of a menu. */
+static void pointer_moved(void)
+{
+	int now = pointer_surface == bar.surface && bar.surface ? group_at(pointer_x * scale()) : -1;
 	if (now != bar.hover)
 		dirty = true;
+	now = pointer_surface == dock.surface && dock.surface ? dock_at(pointer_x, pointer_y) : -1;
+	if (now != dock.hover) {
+		dock.hover = now;
+		dock.dirty = true;
+	}
+	if (menu.open && pointer_surface == menu.surface)
+		menu_motion();
 }
 
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *surface,
 		wl_fixed_t x, wl_fixed_t y)
 {
-	bar.pointer_inside = surface == bar.surface;
-	bar.pointer_x = wl_fixed_to_int(x);
+	pointer_surface = surface;
+	pointer_x = wl_fixed_to_int(x);
+	pointer_y = wl_fixed_to_int(y);
 	/* Without this the pointer keeps the shape of whatever it left, a resize arrow for one. */
 	if (cursor_manager) {
 		struct wp_cursor_shape_device_v1 *dev = wp_cursor_shape_manager_v1_get_pointer(cursor_manager, p);
@@ -965,31 +1928,38 @@ static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, str
 		wp_cursor_shape_device_v1_destroy(dev);
 	}
 	bar.scroll = 0;
-	hover_changed();
+	pointer_moved();
 }
 static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *surface)
 {
-	bar.pointer_inside = false;
-	hover_changed();
+	pointer_surface = NULL;
+	pointer_moved();
 }
 static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y)
 {
-	bar.pointer_x = wl_fixed_to_int(x);
-	hover_changed();
+	pointer_x = wl_fixed_to_int(x);
+	pointer_y = wl_fixed_to_int(y);
+	pointer_moved();
 }
 static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time,
 		uint32_t button, uint32_t state)
 {
-	if (bar.pointer_inside && bar.surface && state == WL_POINTER_BUTTON_STATE_PRESSED)
-		click(bar.pointer_x, button);
+	if (state != WL_POINTER_BUTTON_STATE_PRESSED || !pointer_surface)
+		return;
+	if (pointer_surface == menu.surface)
+		click_menu();
+	else if (pointer_surface == bar.surface)
+		click_bar(button);
+	else if (pointer_surface == dock.surface)
+		click_dock(button);
 }
 /* The wheel over the volume: one notch (15 units) is 5%. A touchpad sends many small
  * events, so the travel is added up first. */
 static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value)
 {
-	if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL || !bar.pointer_inside || !bar.out)
+	if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL || pointer_surface != bar.surface || !bar.surface)
 		return;
-	int g = group_at(bar.pointer_x * bar.out->scale);
+	int g = group_at(pointer_x * scale());
 	bool on_volume = false;
 	for (int i = 0; i < nseg; i++)
 		on_volume |= segs[i].group == g && segs[i].volume;
@@ -1055,9 +2025,19 @@ static void toplevel_state(void *data, struct zwlr_foreign_toplevel_handle_v1 *h
 			t->maximized = true;
 	}
 }
+/* The windows changed: the dock may have another icon, the bar another name and titles. */
+static void windows_changed(void)
+{
+	if (!bar.surface) /* windows that were open before the bar: bar_create() reads the kept ones first */
+		return;
+	dock_build();
+	if (!titles_dbus && !menu.open)
+		titles_update();
+	dirty = true;
+}
 static void toplevel_done(void *data, struct zwlr_foreign_toplevel_handle_v1 *h)
 {
-	dirty = true;
+	windows_changed();
 }
 static void toplevel_closed(void *data, struct zwlr_foreign_toplevel_handle_v1 *h)
 {
@@ -1069,8 +2049,9 @@ static void toplevel_closed(void *data, struct zwlr_foreign_toplevel_handle_v1 *
 	}
 	zwlr_foreign_toplevel_handle_v1_destroy(h);
 	free(data);
-	nseg = 0; /* no click may reach the freed window before the next draw */
-	dirty = true;
+	if (menu.open && !menu.dbus)
+		menu_close(); /* its lines may name the window that is gone */
+	windows_changed();
 }
 static void toplevel_parent(void *data, struct zwlr_foreign_toplevel_handle_v1 *h,
 		struct zwlr_foreign_toplevel_handle_v1 *parent) {}
@@ -1103,11 +2084,22 @@ static void bar_destroy(void)
 {
 	if (!bar.surface)
 		return;
+	menu_close();
+	if (dock.surface) {
+		zwlr_layer_surface_v1_destroy(dock.layer);
+		wl_surface_destroy(dock.surface);
+		buffer_free(&dock.buffers[0]);
+		buffer_free(&dock.buffers[1]);
+		dock.surface = NULL;
+		dock.layer = NULL;
+		dock.width = dock.asked = 0;
+	}
 	zwlr_layer_surface_v1_destroy(bar.layer);
 	wl_surface_destroy(bar.surface);
 	buffer_free(&bar.buffers[0]);
 	buffer_free(&bar.buffers[1]);
 	memset(&bar, 0, sizeof bar);
+	pointer_surface = NULL;
 	nseg = 0;
 }
 
@@ -1117,19 +2109,27 @@ static void bar_configure(void *data, struct zwlr_layer_surface_v1 *l, uint32_t 
 	bar.width = (int)w;
 	dirty = true;
 }
+static void dock_configure(void *data, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h)
+{
+	zwlr_layer_surface_v1_ack_configure(l, serial);
+	dock.width = (int)w;
+	dock.dirty = true;
+}
 static void bar_closed(void *data, struct zwlr_layer_surface_v1 *l)
 {
 	bar_destroy();
 	bar_create();
 }
 static const struct zwlr_layer_surface_v1_listener bar_listener = {bar_configure, bar_closed};
+static const struct zwlr_layer_surface_v1_listener dock_listener = {dock_configure, bar_closed};
 
-/* The bar goes on the first screen, like yambar. */
+/* The bar and the dock go on the first screen. The bar keeps its strip at the top; the
+ * dock keeps its panel's height at the bottom, and is above the windows so that the
+ * name over an icon shows. */
 static void bar_create(void)
 {
 	if (bar.surface || !outputs)
 		return;
-	bool bottom = strcmp(cfg.location, "bottom") == 0;
 	bar.out = outputs;
 	bar.hover = -1;
 	bar.surface = wl_compositor_create_surface(compositor);
@@ -1138,10 +2138,20 @@ static void bar_create(void)
 	zwlr_layer_surface_v1_add_listener(bar.layer, &bar_listener, NULL);
 	zwlr_layer_surface_v1_set_size(bar.layer, 0, HEIGHT);
 	zwlr_layer_surface_v1_set_anchor(bar.layer,
-		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
-		(bottom ? ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM : ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP));
+		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT | ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
 	zwlr_layer_surface_v1_set_exclusive_zone(bar.layer, HEIGHT);
 	wl_surface_commit(bar.surface);
+
+	dock.surface = wl_compositor_create_surface(compositor);
+	dock.layer = zwlr_layer_shell_v1_get_layer_surface(shell, dock.surface, bar.out->wl,
+		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "dock");
+	zwlr_layer_surface_v1_add_listener(dock.layer, &dock_listener, NULL);
+	zwlr_layer_surface_v1_set_anchor(dock.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+	zwlr_layer_surface_v1_set_exclusive_zone(dock.layer, dock_panel_h() + DOCK_EDGE + 4);
+	dock.asked = 0;
+	if (!dock.napps)
+		pins_load();
+	dock_build(); /* sets the size and commits */
 }
 
 static void bg_destroy(struct output *o)
@@ -1345,13 +2355,15 @@ static const struct wl_output_listener output_listener = {
 
 /* --- registry -------------------------------------------------------------- */
 
-static bool started; /* the first roundtrip is over: every global is known */
+static bool started; /* the first roundtrips are over: every global is known */
 
 static void global_add(void *data, struct wl_registry *r, uint32_t name, const char *iface, uint32_t version)
 {
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 	if (!strcmp(iface, wl_compositor_interface.name)) {
 		compositor = wl_registry_bind(r, name, &wl_compositor_interface, MIN(version, 4));
+	} else if (!strcmp(iface, wl_subcompositor_interface.name)) {
+		subcompositor = wl_registry_bind(r, name, &wl_subcompositor_interface, 1);
 	} else if (!strcmp(iface, wl_shm_interface.name)) {
 		shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
 	} else if (!strcmp(iface, wl_seat_interface.name) && !seat) {
@@ -1417,13 +2429,13 @@ static pixman_color_t colour(const char *hex)
 static void load_config(const char *path)
 {
 	const struct { const char *key; char *text; size_t size; pixman_color_t *colour; } keys[] = {
-		{"location", cfg.location, sizeof cfg.location, NULL},
 		{"font", cfg.font, sizeof cfg.font, NULL},
 		{"font_size", cfg.font_size, sizeof cfg.font_size, NULL},
 		{"icons", cfg.icons, sizeof cfg.icons, NULL},
 		{"wifi", cfg.wifi, sizeof cfg.wifi, NULL},
 		{"battery", cfg.battery, sizeof cfg.battery, NULL},
 		{"launcher", cfg.launcher, sizeof cfg.launcher, NULL},
+		{"dock_size", cfg.dock_size, sizeof cfg.dock_size, NULL},
 		{"bg", NULL, 0, &cfg.bg}, {"surface", NULL, 0, &cfg.surface}, {"text", NULL, 0, &cfg.text},
 		{"muted", NULL, 0, &cfg.muted}, {"accent", NULL, 0, &cfg.accent},
 		{"warn", NULL, 0, &cfg.warn}, {"critical", NULL, 0, &cfg.critical},
@@ -1455,22 +2467,32 @@ static void load_config(const char *path)
 	if (!cfg.font[0] || !cfg.icons[0] || !cfg.font_size[0])
 		die("bar.conf names no font");
 	/* The picture's path has a file of its own: any character may be in it, and the
-	 * template renderer could not carry that. */
+	 * template renderer could not carry that. The dock's list is there too. */
 	char beside[600];
 	const char *slash = strrchr(path, '/');
-	snprintf(beside, sizeof beside, "%.*swallpaper", slash ? (int)(slash - path + 1) : 0, path);
+	snprintf(cfg.dir, sizeof cfg.dir, "%.*s", slash ? (int)(slash - path + 1) : 0, path);
+	snprintf(beside, sizeof beside, "%swallpaper", cfg.dir);
 	if (!read_line(beside, cfg.wallpaper, sizeof cfg.wallpaper))
 		cfg.wallpaper[0] = 0;
-	if (!cfg.date[0])
-		strcpy(cfg.date, "%d/%m/%Y");
 	if (!cfg.time[0])
 		strcpy(cfg.time, "%H:%M");
+	if (!cfg.launcher[0])
+		strcpy(cfg.launcher, "vola-apps");
+	cfg.dock_icon = atoi(cfg.dock_size);
+	if (cfg.dock_icon < 32 || cfg.dock_icon > 96)
+		cfg.dock_icon = 48;
+	/* The wallpaper shows a little through the bar, more through the dock, hardly through a menu. */
+	cfg.bar_bg = alpha(cfg.surface, 82);
+	cfg.dock_bg = alpha(cfg.surface, 50);
+	cfg.dock_edge = alpha(cfg.border, 75);
+	cfg.menu_bg = alpha(cfg.surface, 96);
+	cfg.white = (pixman_color_t){0xffff, 0xffff, 0xffff, 0xffff};
 }
 
 static void self_test(void)
 {
-	const char *s = "aé…" I_WINDOW;
-	assert(utf8_next(&s) == 'a' && utf8_next(&s) == 0xe9 && utf8_next(&s) == 0x2026 && utf8_next(&s) == 0xF0614 && !*s);
+	const char *s = "aé…" I_VOLA;
+	assert(utf8_next(&s) == 'a' && utf8_next(&s) == 0xe9 && utf8_next(&s) == 0x2026 && utf8_next(&s) == 0xF003B && !*s);
 	char buf[32];
 	truncate_chars(buf, sizeof buf, "été indien", 3);
 	assert(!strcmp(buf, "été…"));
@@ -1484,19 +2506,65 @@ static void self_test(void)
 	assert(atoi(buf) == -61 && rssi_level(-61) == 2 && rssi_level(-90) == 0 && rssi_level(-40) == 3);
 	iwctl_field(buf, sizeof buf, "  State   disconnected\n", "Connected network");
 	assert(!buf[0]);
-	/* two terminals and a browser: two items, and a click on the focused terminal's item
-	 * goes to the other terminal */
+	/* two terminals and a browser: a click on the focused terminal's icon goes to the other terminal */
 	static struct toplevel w3 = {.app = "foot", .active = true}, w2 = {.app = "firefox", .next = &w3},
 		w1 = {.app = "foot", .minimized = true, .next = &w2}, lone = {.app = ""};
 	toplevels = &w1;
 	assert(app_first(&w3) == &w1 && app_first(&w2) == &w2 && app_count(&w1) == 2 && app_count(&w2) == 1);
 	assert(app_shown(&w1) == &w3 && app_next(&w3) == &w1 && app_next(&w1) == &w3 && app_next(&w2) == &w2);
+	assert(active_window() == &w3 && window_of("firefox") == &w2 && !window_of("mpv"));
 	w3.active = false;
-	assert(app_shown(&w1) == &w3 && is_window(&w2) && !is_window(&lone) && app_count(&lone) == 0);
+	assert(app_shown(&w1) == &w3 && is_window(&w2) && !is_window(&lone) && app_count(&lone) == 0 && !active_window());
 	assert(plain_name("org.xfce.mousepad") && !plain_name("a;b") && !plain_name("") && !plain_name("-x"));
+
+	/* the dock: the kept applications first, then the running ones that are not kept, each once */
+	cfg.dock_icon = 48;
+	app_add("vola-apps")->pinned = true;
+	app_add("firefox")->pinned = true;
+	dock_build();
+	assert(dock.nshown == 3 && !strcmp(dock.apps[dock.shown[2]].id, "foot") && !strcmp(app_name(&w2), "firefox"));
+	int x1 = dock.apps[dock.shown[1]].x;
+	assert(dock_at(x1 + 5, DOCK_LABEL + 10) == 1 && dock_at(x1 + 5, 3) == -1 && dock_at(2, DOCK_LABEL + 10) == -1);
 	toplevels = NULL;
-	pixman_color_t c = colour("0A84FF");
+	dock_build();
+	assert(dock.nshown == 2);
+	dock.napps = dock.nshown = 0;
+
+	/* menus: labels and shortcuts as dbusmenu gives them, and where a line is */
+	plain_label(buf, sizeof buf, "_File");
+	assert(!strcmp(buf, "File"));
+	plain_label(buf, sizeof buf, "a__b_c");
+	assert(!strcmp(buf, "a_bc"));
+	buf[0] = 0;
+	shortcut_add(buf, sizeof buf, "Control");
+	shortcut_add(buf, sizeof buf, "Shift");
+	shortcut_add(buf, sizeof buf, "t");
+	assert(!strcmp(buf, "Ctrl+Shift+T"));
+	static struct level l;
+	item_add(&l, "One", ACT_RUN);
+	item_sep(&l);
+	item_sep(&l);
+	item_add(&l, "Two", ACT_RUN);
+	assert(l.n == 3 && item_y(&l, 2) == MENU_PAD + ITEM_H + SEP_H);
+	menu.level[0] = l;
+	menu.level[0].x = 100, menu.level[0].y = 28, menu.level[0].w = 200, menu.level[0].h = 2 * MENU_PAD + 2 * ITEM_H + SEP_H;
+	menu.depth = 1;
+	int line = 7;
+	assert(level_at(150, 28 + MENU_PAD + 2, &line) == 0 && line == 0);
+	assert(level_at(150, 28 + MENU_PAD + ITEM_H + 2, &line) == 0 && line == -1); /* the separator */
+	assert(level_at(150, 28 + MENU_PAD + ITEM_H + SEP_H + 2, &line) == 0 && line == 2);
+	assert(level_at(90, 40, &line) == -1);
+	menu.depth = 0;
+
+	pixman_color_t c = colour("0A84FF"), half = alpha(c, 50);
 	assert(c.red == 0x0a0a && c.green == 0x8484 && c.blue == 0xffff);
+	assert(half.alpha == 0x7fff && half.blue == 0x7fff);
+	uint32_t pixel = 0xff000000;
+	blend(&pixel, &(pixman_color_t){0xffff, 0xffff, 0xffff, 0xffff}, 16);
+	assert(pixel == 0xffffffff);
+	pixel = 0xff000000;
+	blend(&pixel, &(pixman_color_t){0xffff, 0xffff, 0xffff, 0xffff}, 0);
+	assert(pixel == 0xff000000);
 	puts("vola-bar: self-test passed");
 }
 
@@ -1507,7 +2575,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	char path[512];
-	const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+	const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME"), *run = getenv("XDG_RUNTIME_DIR");
 	if (argc > 1)
 		snprintf(path, sizeof path, "%s", argv[1]);
 	else if (xdg && xdg[0])
@@ -1536,6 +2604,7 @@ int main(int argc, char **argv)
 	struct wl_registry *registry = wl_display_get_registry(display);
 	wl_registry_add_listener(registry, &registry_listener, NULL);
 	wl_display_roundtrip(display);
+	wl_display_roundtrip(display); /* the screens' scales: the dock's icons are drawn for them */
 	if (!compositor || !shm || !shell)
 		die("the compositor lacks wl_compositor, wl_shm or layer-shell");
 	fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR);
@@ -1543,22 +2612,31 @@ int main(int argc, char **argv)
 	for (struct output *o = outputs; o; o = o->next)
 		bg_create(o);
 	bar_create();
+	/* The focused window's menu: vola-wm writes where it is, the session bus has it. */
+	int bus_fd = bus_open();
+	snprintf(menu_file, sizeof menu_file, "%s/vola-menu", run ? run : "");
+	menu_watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+	if (menu_watch >= 0 && inotify_add_watch(menu_watch, menu_file, IN_CLOSE_WRITE) < 0) {
+		close(menu_watch);
+		menu_watch = -1;
+	}
+	menu_address();
 	update_network();
 	tick();
 
 	struct pollfd fds[] = {
 		{wl_display_get_fd(display), POLLIN, 0}, {timer_fd, POLLIN, 0},
-		{signal_fd, POLLIN, 0}, {link_fd, POLLIN, 0}, {-1, POLLIN, 0},
+		{signal_fd, POLLIN, 0}, {link_fd, POLLIN, 0}, {menu_watch, POLLIN, 0}, {bus_fd, POLLIN, 0},
 	};
 	for (;;) {
 		while (wl_display_prepare_read(display) != 0)
 			wl_display_dispatch_pending(display);
-		draw();
+		draw_bar();
+		draw_dock();
+		draw_menu();
 		if (wl_display_flush(display) < 0 && errno != EAGAIN)
 			break;
-		fds[4].fd = menu.fd; /* -1 while no menu is open: poll skips it */
-		fds[4].revents = 0;
-		if (poll(fds, 5, -1) < 0 && errno != EINTR)
+		if (poll(fds, 6, -1) < 0 && errno != EINTR)
 			break;
 		if (fds[0].revents & POLLIN) {
 			if (wl_display_read_events(display) < 0)
@@ -1586,13 +2664,18 @@ int main(int argc, char **argv)
 				}
 			}
 		}
-		if (fds[4].revents && menu.fd >= 0)
-			menu_answer();
 		if (fds[3].revents & POLLIN) {
 			while (recv(link_fd, scratch, sizeof scratch, 0) > 0)
 				;
 			update_network();
 		}
+		if (fds[4].revents & POLLIN) {
+			while (read(menu_watch, scratch, sizeof scratch) > 0)
+				;
+			menu_address();
+		}
+		if (fds[5].revents && bus && !bus_read())
+			fds[5].fd = -1; /* the session bus is gone: poll skips it */
 	}
 	return 0;
 }
