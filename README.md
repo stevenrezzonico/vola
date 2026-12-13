@@ -90,7 +90,7 @@ Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station
 | Keys | Action |
 |---|---|
 | Super+Space | Launcher (fuzzel): type to filter, arrows or the wheel to move |
-| The first icon of the dock | Every application as a grid of icons over the whole screen. Click one to start it; click beside them or press Esc to close. Arrows and Enter work too; the wheel or Page Down shows the next page |
+| The first icon of the dock | Every application as a grid of icons over the whole screen. Click one to start it; click beside them or press Esc to close. Type to search by name (Enter starts the first one found, Esc empties the search). Arrows and Enter work too; the wheel or Page Down shows the next page |
 | Right click on the desktop | Menu: applications, web, files, terminal, settings, lock, suspend, log out, restart, power off |
 | Super+Return | Terminal (foot) |
 | Super+E | Files (`vola-files`) |
@@ -179,7 +179,9 @@ in `~/.config/vola`:
 | Keyboard layout | as installed, or one of 14 layouts |
 | Brightness | a slider, where the machine has a backlight |
 | Volume, Mute | a slider and a switch for the default output |
-| Displays, sound devices, Wi-Fi, Bluetooth | buttons that open those tools and menus |
+| Resolution, Scale | of each display: the sizes it lists; 100, 125, 150 or 200 %. Kept in `~/.config/vola/outputs` and set again at login |
+| On or off, Position | with two or more displays: each one on or off, and right of, left of, above or below the first |
+| Sound devices, Wi-Fi, Bluetooth | buttons that open those menus |
 | About | system, kernel, memory, free disk |
 
 Defaults: tap to click and natural scrolling on; the session locks after 5 minutes idle
@@ -187,8 +189,8 @@ and the screen turns off 30 seconds later. Suspend locks first.
 
 ## Applications
 
-Installed from `packages/apps.list`; each runs only while it is open. Firefox, Mousepad and
-wdisplays start the desktop portal over D-Bus the first time, and its three processes stay
+Installed from `packages/apps.list`; each runs only while it is open. Firefox and Mousepad
+start the desktop portal over D-Bus the first time, and its three processes stay
 until logout.
 
 | Application | For |
@@ -201,7 +203,6 @@ until logout.
 | Mousepad | text (terminal: `micro`) |
 | Galculator | calculator |
 | htop | processes |
-| wdisplays | external monitors (terminal: `wlr-randr`) |
 | 7zip, unzip | archives |
 
 More pictures are in [docs/screenshots](docs/screenshots).

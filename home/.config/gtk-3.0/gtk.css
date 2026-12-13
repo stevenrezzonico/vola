@@ -224,7 +224,7 @@ scrollbar slider {
 }
 
 /* ---- header bars ----
- * Some GTK applications draw their own title bar (a "header bar": wdisplays is one), so
+ * Some GTK applications draw their own title bar (a "header bar"), so
  * the compositor's title bar does not apply to them. This gives theirs the same look: flat, the
  * same colours, three round buttons at the left. */
 

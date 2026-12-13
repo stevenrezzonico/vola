@@ -371,6 +371,229 @@ static void add_about(GtkWidget *page, const char *label, char *value)
 	g_free(value);
 }
 
+/* --- displays --------------------------------------------------------------------
+ * wlr-randr reads and sets them; this program keeps no Wayland connection of its own.
+ * Every change is written to the file "outputs", one line of wlr-randr arguments for each
+ * display, and autostart gives the lines back to wlr-randr at the next login. */
+
+enum { OUTPUTS = 4, MODES = 64 };
+struct output {
+	char name[64];
+	bool on;
+	int x, y, count, current; /* current: which mode, -1 when none */
+	int w[MODES], h[MODES];
+	char rate[MODES][16], scale[16]; /* as wlr-randr prints the numbers */
+};
+static struct output outs[OUTPUTS];
+static int nouts;
+static const char SCALES[] = "100 %\t1\n125 %\t1.25\n150 %\t1.5\n200 %\t2";
+static const char PLACES[] = "Right of %s\tright-of\nLeft of %s\tleft-of\nAbove %s\tabove\nBelow %s\tbelow";
+
+/* What "wlr-randr" prints, into o[]; returns how many displays. Of the modes with the same
+ * size only the fastest is kept: the list is for a choice of resolution. */
+static int parse_outputs(const char *text, struct output *o, int max)
+{
+	char **lines = g_strsplit(text ? text : "", "\n", -1);
+	int n = 0;
+	for (char **l = lines; *l; l++) {
+		char *s = *l, *end;
+		if (*s && !g_ascii_isspace(*s)) {
+			if (n == max)
+				break;
+			struct output *new = &o[n++];
+			memset(new, 0, sizeof *new);
+			new->current = -1;
+			strcpy(new->scale, "1");
+			g_strlcpy(new->name, s, sizeof new->name);
+			new->name[strcspn(new->name, " ")] = 0;
+			continue;
+		}
+		if (!n)
+			continue;
+		struct output *out = &o[n - 1];
+		s = g_strstrip(s);
+		long w = strtol(s, &end, 10), h = *end == 'x' ? strtol(end + 1, &end, 10) : 0;
+		if (w > 0 && h > 0 && g_str_has_prefix(end, " px, ")) {
+			const char *rate = end + 5;
+			size_t len = strcspn(rate, " ");
+			int i = 0;
+			while (i < out->count && (out->w[i] != w || out->h[i] != h))
+				i++;
+			if (i == MODES || len >= sizeof out->rate[0])
+				continue;
+			bool is_current = strstr(rate, "current") != NULL;
+			if (i == out->count) {
+				out->w[i] = (int)w, out->h[i] = (int)h, out->count++;
+			} else if (!is_current && (out->current == i || g_ascii_strtod(rate, NULL) <= g_ascii_strtod(out->rate[i], NULL))) {
+				continue; /* the mode in use, or a faster one, is already there */
+			}
+			memcpy(out->rate[i], rate, len);
+			out->rate[i][len] = 0;
+			if (is_current)
+				out->current = i;
+		} else if (g_str_has_prefix(s, "Enabled: ")) {
+			out->on = !strcmp(s + 9, "yes");
+		} else if (g_str_has_prefix(s, "Position: ")) {
+			out->x = (int)strtol(s + 10, &end, 10);
+			out->y = *end == ',' ? (int)strtol(end + 1, NULL, 10) : 0;
+		} else if (g_str_has_prefix(s, "Scale: ")) {
+			g_ascii_formatd(out->scale, sizeof out->scale, "%g", g_ascii_strtod(s + 7, NULL));
+		}
+	}
+	g_strfreev(lines);
+	return n;
+}
+
+static char *mode_id(const struct output *o, int i)
+{
+	return g_strdup_printf("%dx%d@%sHz", o->w[i], o->h[i], o->rate[i]);
+}
+
+/* The file "outputs" for these displays. The lines of old that are for a display which is
+ * not connected now are kept: it gets its settings again when it comes back. */
+static char *outputs_file(const struct output *o, int n, const char *old)
+{
+	GString *out = g_string_new(NULL);
+	char **lines = g_strsplit(old ? old : "", "\n", -1);
+	for (char **l = lines; *l; l++) {
+		bool connected = false;
+		for (int i = 0; i < n; i++) {
+			char *start = g_strdup_printf("--output %s ", o[i].name);
+			connected |= g_str_has_prefix(*l, start);
+			g_free(start);
+		}
+		if (!connected && g_str_has_prefix(*l, "--output "))
+			g_string_append_printf(out, "%s\n", *l);
+	}
+	g_strfreev(lines);
+	for (int i = 0; i < n; i++) {
+		if (!o[i].on || o[i].current < 0) {
+			g_string_append_printf(out, "--output %s --off\n", o[i].name);
+			continue;
+		}
+		char *mode = mode_id(&o[i], o[i].current);
+		g_string_append_printf(out, "--output %s --on --mode %s --pos %d,%d --scale %s\n", o[i].name, mode, o[i].x, o[i].y, o[i].scale);
+		g_free(mode);
+	}
+	return g_string_free(out, FALSE);
+}
+
+static char *randr(const char *args)
+{
+	char *command = g_strconcat("wlr-randr ", args, NULL), *out = NULL;
+	char *argv[] = {"sh", "-c", command, NULL};
+	g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL, NULL, NULL);
+	g_free(command);
+	return out;
+}
+
+/* Give one display the arguments, then write down how all displays are now.
+ * shortcut: no "keep this?" question with a timer; only modes the display lists are offered.
+ * Add the question if a display ever goes dark on a listed mode. */
+static void display_set(int i, const char *args)
+{
+	char *quoted = g_shell_quote(outs[i].name), *all = g_strdup_printf("--output %s %s", quoted, args);
+	g_free(randr(all));
+	g_free(all);
+	g_free(quoted);
+	struct output *now = g_new0(struct output, OUTPUTS);
+	char *text = randr(""), *path = conf_path("outputs"), *old = NULL, *dir = g_path_get_dirname(path);
+	int n = parse_outputs(text, now, OUTPUTS);
+	if (n) {
+		g_file_get_contents(path, &old, NULL, NULL);
+		char *file = outputs_file(now, n, old);
+		g_mkdir_with_parents(dir, 0755);
+		g_file_set_contents(path, file, -1, NULL);
+		g_free(file);
+	}
+	g_free(now);
+	g_free(text);
+	g_free(path);
+	g_free(old);
+	g_free(dir);
+}
+
+static void display_changed(GtkComboBox *combo, gpointer data)
+{
+	const char *id = gtk_combo_box_get_active_id(combo), *what = g_object_get_data(G_OBJECT(combo), "what");
+	if (!id)
+		return;
+	char *args = !strcmp(what, "place") ? g_strdup_printf("--%s %s", id, outs[0].name) : g_strdup_printf("--%s %s", what, id);
+	display_set(GPOINTER_TO_INT(data), args);
+	g_free(args);
+}
+
+static gboolean display_switched(GtkSwitch *sw, gboolean on, gpointer data)
+{
+	display_set(GPOINTER_TO_INT(data), on ? "--on" : "--off");
+	return FALSE;
+}
+
+static void display_combo(GtkWidget *page, int i, const char *label, const char *what, const char *choices, const char *now)
+{
+	GtkWidget *combo = gtk_combo_box_text_new();
+	char **lines = g_strsplit(choices, "\n", -1);
+	for (char **l = lines; *l; l++) {
+		char *tab = strchr(*l, '\t');
+		if (tab) {
+			*tab = 0;
+			gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), tab + 1, *l);
+		}
+	}
+	g_strfreev(lines);
+	if (now && !gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), now)) { /* set by hand: shown as it is */
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), now, now);
+		gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), now);
+	}
+	gtk_widget_set_size_request(combo, 240, -1);
+	g_object_set_data(G_OBJECT(combo), "what", (gpointer)what);
+	g_signal_connect(combo, "changed", G_CALLBACK(display_changed), GINT_TO_POINTER(i));
+	char *text = nouts > 1 ? g_strdup_printf("%s: %s", outs[i].name, label) : g_strdup(label);
+	row(page, text, combo);
+	g_free(text);
+}
+
+/* Resolution and scale of each display; with two or more, also on or off and where it is. */
+static void add_displays(GtkWidget *page)
+{
+	char *text = randr("");
+	nouts = parse_outputs(text, outs, OUTPUTS);
+	g_free(text);
+	for (int i = 0; i < nouts; i++) {
+		struct output *o = &outs[i];
+		GString *modes = g_string_new(NULL);
+		bool listed[MODES] = {false};
+		for (int k = 0; k < o->count; k++) { /* the largest first */
+			int m = -1;
+			for (int j = 0; j < o->count; j++)
+				if (!listed[j] && (m < 0 || o->w[j] > o->w[m] || (o->w[j] == o->w[m] && o->h[j] > o->h[m])))
+					m = j;
+			listed[m] = true;
+			char *id = mode_id(o, m);
+			g_string_append_printf(modes, "%d x %d\t%s\n", o->w[m], o->h[m], id);
+			g_free(id);
+		}
+		char *mode = o->current >= 0 ? mode_id(o, o->current) : NULL;
+		if (nouts > 1) {
+			GtkWidget *sw = gtk_switch_new();
+			gtk_switch_set_active(GTK_SWITCH(sw), o->on);
+			g_signal_connect(sw, "state-set", G_CALLBACK(display_switched), GINT_TO_POINTER(i));
+			row(page, o->name, sw);
+		}
+		display_combo(page, i, "Resolution", "mode", modes->str, mode);
+		display_combo(page, i, "Scale", "scale", SCALES, o->scale);
+		if (i > 0) {
+			const char *first = outs[0].name;
+			char *places = g_strdup_printf(PLACES, first, first, first, first);
+			const char *place = o->x > outs[0].x ? "right-of" : o->x < outs[0].x ? "left-of" : o->y < outs[0].y ? "above" : o->y > outs[0].y ? "below" : NULL;
+			display_combo(page, i, "Position", "place", places, place);
+			g_free(places);
+		}
+		g_free(mode);
+		g_string_free(modes, TRUE);
+	}
+}
+
 /* What a page has besides the settings in opts[]. */
 static void add_extras(GtkWidget *page, const char *name)
 {
@@ -380,7 +603,7 @@ static void add_extras(GtkWidget *page, const char *name)
 		if (percent >= 0) /* only where there is a backlight */
 			add_scale(page, "Brightness", percent, 5, "brightnessctl -q set %d%%");
 		g_free(line);
-		add_button(page, "Resolution, scale and arrangement", "Displays…", "wdisplays");
+		add_displays(page);
 	} else if (!strcmp(name, "Sound")) {
 		char *line = output_of("wpctl get-volume @DEFAULT_AUDIO_SINK@");
 		bool muted = false;
@@ -424,6 +647,15 @@ static int self_test(void)
 	set_value("accent", "blue", "blue"); /* the default is no file */
 	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
 	g_free(path);
+	struct output two[2];
+	g_assert_cmpint(parse_outputs("eDP-1 \"A panel\"\n  Enabled: yes\n  Modes:\n    1920x1080 px, 60.000000 Hz (preferred, current)\n"
+		"    1920x1080 px, 48.000000 Hz\n    1280x720 px, 59.900000 Hz\n    1280x720 px, 60.000000 Hz\n  Position: 0,0\n"
+		"  Scale: 1.500000\nHDMI-A-1 \"B\"\n  Enabled: no\n  Modes:\n    800x600 px, 60.317001 Hz\n", two, 2), ==, 2);
+	g_assert_cmpint(two[0].count, ==, 2);
+	g_assert_cmpstr(two[0].rate[1], ==, "60.000000"); /* the fastest of a size */
+	v = outputs_file(two, 2, "--output DP-3 --off\n--output eDP-1 --off\n");
+	g_assert_cmpstr(v, ==, "--output DP-3 --off\n--output eDP-1 --on --mode 1920x1080@60.000000Hz --pos 0,0 --scale 1.5\n--output HDMI-A-1 --off\n");
+	g_free(v);
 	const struct opt *dark = NULL, *tap = NULL;
 	for (size_t i = 0; i < G_N_ELEMENTS(opts); i++) {
 		if (!strcmp(opts[i].file, "mode"))

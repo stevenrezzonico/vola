@@ -1906,9 +1906,22 @@ static void layout_changed(struct wl_listener *listener, void *data)
 	wlr_scene_node_set_position(&lock_rect->node, all.x, all.y);
 	wlr_scene_rect_set_size(lock_rect, all.width, all.height);
 	struct view *v;
-	wl_list_for_each(v, &views, link)
-		if (v->mapped)
-			view_decorate(v, false);
+	wl_list_for_each(v, &views, link) {
+		if (!v->mapped)
+			continue;
+		/* A smaller screen (a new mode or scale): a free window comes back onto it, the
+		 * title bar first. */
+		struct output *at = view_output(v);
+		if (at && !v->maximized && !v->tiled && !v->fullscreen && !v->minimized) {
+			struct wlr_box f = view_frame_box(v), area = at->usable;
+			int x = f.x + f.width > area.x + area.width ? area.x + area.width - f.width : f.x;
+			int y = f.y + f.height > area.y + area.height ? area.y + area.height - f.height : f.y;
+			x = x < area.x ? area.x : x, y = y < area.y ? area.y : y;
+			if (x != f.x || y != f.y)
+				view_move(v, x, y);
+		}
+		view_decorate(v, false);
+	}
 }
 
 static void output_frame(struct wl_listener *listener, void *data)
@@ -1976,7 +1989,7 @@ static void new_output(struct wl_listener *listener, void *data)
 	wlr_output_layout_add_auto(layout, w);
 }
 
-/* The display settings program (wdisplays) or wlr-randr asks for modes, places, scales. */
+/* wlr-randr (Settings runs it) or another display settings program asks for modes, places, scales. */
 static void output_config(struct wlr_output_configuration_v1 *config, bool test)
 {
 	bool ok = true;
