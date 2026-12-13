@@ -241,17 +241,17 @@ applications of `packages/apps.list` (`sh vm/accept.sh`). `bin/measure.sh` runs 
 
 ```
 == idle memory (free -m, 'used'; target about 143 MB, acceptable 120-175)
-150 MB used of 1972 MB
+147 MB used of 1972 MB
 
 == resident processes, kernel threads excluded (target about 24)
 26
 acpid bluetoothd crond dbus-daemonx2 dbus-run-sessio gettyx2 init iwd login ntpd pipewire pipewire-pulse seatd sh sshd sshd-sessionx2 swayidle syslogd udevd udhcpc vola-bar vola-wm wireplumber
 
 == ten largest processes by PSS
-  134.6 MB  vola-wm
-   10.1 MB  wireplumber
-    7.5 MB  vola-bar
-    3.7 MB  pipewire
+  134.7 MB  vola-wm
+   10.0 MB  wireplumber
+    7.7 MB  vola-bar
+    3.6 MB  pipewire
     2.3 MB  sshd-session
     2.2 MB  pipewire-pulse
     2.0 MB  sshd
@@ -267,9 +267,9 @@ acpid bluetoothd crond dbus-daemonx2 dbus-run-sessio gettyx2 init iwd login ntpd
     1.1 MB  /usr/lib/libwlroots-0.20.so
 
 == disk used by the system (target 1.1-1.4 GB)
-/: 1257 MB
+/: 1256 MB
 /boot: 39 MB
-total: 1296 MB
+total: 1295 MB
 
 == never-install packages
 none present
@@ -284,12 +284,12 @@ How to read it:
   VM has no GPU. A laptop GPU driver will give another figure; measure it there. The idle total
   differs between boots of one install (145 to 180 MB seen); within one boot it does not move. The
   cause is not found, and it is in no process.
-- **Bar and background.** `vola-bar` (7.5 MB: menu bar, dock, menus and background; it was 6.6 MB before the dock and the D-Bus menus) stands in for yambar and swaybg (8.2 and 2.7 MB).
+- **Bar and background.** `vola-bar` (7.7 MB: menu bar, dock, menus and background; it was 6.6 MB before the dock and the D-Bus menus) stands in for yambar and swaybg (8.2 and 2.7 MB).
   A background picture adds about 5 MB to the compositor at 1280x800 (measured with labwc); the plain colour adds nothing.
 - **wireplumber** runs without its libcamera monitor: 10 MB in place of 37.3 MB.
 - **Processes.** 26 counted. `sshd`, two `sshd-session` and one `sh` belong to the measurement, which
   comes in over SSH; `udhcpc` is the VM's wired network. That leaves 21 for the desktop itself.
-- **Disk.** 1296 MB with the applications and the firmware the VM asks for; a laptop's hardware
+- **Disk.** 1295 MB with the applications and the firmware the VM asks for; a laptop's hardware
   list will change it.
 - `bin/verify.sh` in the VM: 14 checks pass. Brightness and VA-API fail (no such hardware);
   Wi-Fi fails too: the VM has no Wi-Fi network to join.
