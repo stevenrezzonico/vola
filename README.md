@@ -120,7 +120,7 @@ bottom, in the centre. Both are drawn by `vola-bar`, one process.
 
 | Menu bar | Click |
 |---|---|
-| The Vola menu (the clover at the far left) | About This Computer, System Settings, Applications, Lock Screen, Sleep, Restart, Shut Down, Log Out |
+| The Vola menu (the four-leaf clover at the far left) | About This Computer, System Settings, Applications, Lock Screen, Sleep, Restart, Shut Down, Log Out |
 | The application's name | New Window, Hide, Quit |
 | The menus after it | The application's own menus if it publishes them (Files does, and Firefox: File, Edit, View, History, Bookmarks, Tools, Help, with their submenus). For the others: File (New Window, Close Window) and Window (Minimize, Zoom, the list of windows) |
 | Bluetooth | Menu of devices (connect, disconnect, pair, power) |

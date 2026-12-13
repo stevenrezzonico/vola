@@ -57,7 +57,7 @@
 
 /* Logical pixels; multiplied by the output scale when drawing. */
 enum {
-	HEIGHT = 28, MARGIN = 14, GAP = 16, ICON_PX = 15, MAXSEG = 48,
+	HEIGHT = 28, CLOVER = 16, MARGIN = 14, GAP = 16, ICON_PX = 15, MAXSEG = 48,
 	/* the dock: icon gap, padding of the panel, room under the icons for the dot, gap to the
 	 * screen edge, and the strip above the panel where an icon's name is shown */
 	DOCK_GAP = 6, DOCK_PAD = 6, DOCK_DOT = 9, DOCK_EDGE = 6, DOCK_LABEL = 34, MAXDOCK = 32, DOCK_SEP = 13,
@@ -67,7 +67,7 @@ enum {
 };
 
 /* Nerd Font code points, the same ones the yambar configuration used. */
-#define I_VOLA "\u2618" /* a clover with three leaves (Trifolium) */
+#define I_VOLA "" /* the Vola menu: no character, clover() draws it, CLOVER pixels wide */
 #define I_BLUETOOTH "\U000F00AF"
 #define I_WIFI_OFF "\U000F05AA"
 #define I_ETHERNET "\U000F0317"
@@ -594,6 +594,38 @@ static void blend(uint32_t *p, const pixman_color_t *c, int cover)
 		out |= (v > 255 ? 255 : v) << (8 * i);
 	}
 	*p = out;
+}
+
+/* Is the point in the clover with four leaves? The clover fills the square from -1 to 1
+ * and is the same in every quarter turn and in every mirror. Each leaf is a heart: two
+ * discs side by side, and a wedge from them to the centre. */
+static bool clover_in(double x, double y)
+{
+	x = fabs(x), y = fabs(y);
+	if (x > y) {
+		double t = x;
+		x = y, y = t;
+	}
+	return (x - 0.22) * (x - 0.22) + (y - 0.72) * (y - 0.72) <= 0.28 * 0.28
+		|| (x <= 0.804 * y && x * x + y * y <= 0.489);
+}
+
+/* The clover, size pixels wide and high, with its corner at x, y (4 x 4 samples). */
+static void clover(struct buffer *b, int x, int y, int size, const pixman_color_t *c)
+{
+	if (x < 0 || y < 0 || x + size > b->w || y + size > b->h)
+		return;
+	uint32_t *pixels = b->data;
+	for (int py = 0; py < size; py++) {
+		for (int px = 0; px < size; px++) {
+			int inside = 0;
+			for (int k = 0; k < 16; k++)
+				inside += clover_in((8 * px + 2 * (k & 3) + 1) / (4.0 * size) - 1,
+					(8 * py + 2 * (k >> 2) + 1) / (4.0 * size) - 1);
+			if (inside)
+				blend(&pixels[(y + py) * b->w + x + px], c, inside);
+		}
+	}
 }
 
 /* A filled rectangle with round corners, over what is there. The corner pixels are
@@ -1186,7 +1218,7 @@ static void draw_bar(void)
 	int left = build();
 	int widths[MAXSEG], right_width = 0;
 	for (int i = 0; i < nseg; i++) {
-		widths[i] = text_width(font_of(&segs[i]), segs[i].text);
+		widths[i] = i ? text_width(font_of(&segs[i]), segs[i].text) : CLOVER * s;
 		if (i >= left)
 			right_width += widths[i] + (i < nseg - 1 ? segs[i].gap * s : 0);
 	}
@@ -1220,6 +1252,7 @@ static void draw_bar(void)
 	for (int i = 0; i < nseg; i++)
 		if (segs[i].x1 >= 0)
 			draw_text(b->pix, font_of(&segs[i]), segs[i].x0, 0, h, segs[i].text, segs[i].colour);
+	clover(b, segs[0].x0, (h - CLOVER * s) / 2, CLOVER * s, segs[0].colour);
 
 	/* For tests: where each item is, in logical pixels, so a script can point at it. */
 	const char *dump = getenv("VOLA_BAR_DUMP");
@@ -2689,7 +2722,11 @@ static void load_config(const char *path)
 
 static void self_test(void)
 {
-	const char *s = "aé…" I_VOLA;
+	for (double x = -1; x <= 1; x += 0.0625)
+		for (double y = -1; y <= 1; y += 0.0625)
+			assert(clover_in(x, y) == clover_in(-y, x) && clover_in(x, y) == clover_in(-x, y));
+	assert(clover_in(0, 0) && clover_in(0.22, 0.99) && !clover_in(0.5, 0.5) && !clover_in(0, 0.95));
+	const char *s = "aé…\u2618";
 	assert(utf8_next(&s) == 'a' && utf8_next(&s) == 0xe9 && utf8_next(&s) == 0x2026 && utf8_next(&s) == 0x2618 && !*s);
 	char buf[32];
 	truncate_chars(buf, sizeof buf, "été indien", 3);
