@@ -20,7 +20,7 @@ own=
 flags=
 case $name in
 vola-bar) libs="fcft pixman-1 wayland-client libpng libjpeg dbus-1" ;;
-vola-apps) libs="librsvg-2.0 pangocairo wayland-client" ;;
+vola-apps) libs="librsvg-2.0 pangocairo wayland-client xkbcommon" ;;
 vola-wm)
 	# The compositor: wlroots has the protocol code, its headers want these server headers.
 	libs="wlroots-0.20 wayland-server xkbcommon fcft pixman-1 libinput"

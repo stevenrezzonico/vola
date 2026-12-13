@@ -31,11 +31,12 @@
 #include <librsvg/rsvg.h>
 #include <pango/pangocairo.h>
 #include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
 #include "cursor-shape-v1.h"
 #include "wlr-layer-shell-unstable-v1.h"
 
 /* Logical pixels; the output scale is applied when drawing. */
-enum { CELL_W = 136, CELL_H = 128, ICON = 72, EDGE = 48, MAX_COLS = 8, MAX_ROWS = 5, MAX_THEMES = 8 };
+enum { CELL_W = 136, CELL_H = 128, ICON = 72, EDGE = 48, FIELD_W = 260, FIELD_H = 30, FIELD_Y = 12, MAX_COLS = 8, MAX_ROWS = 5, MAX_THEMES = 8 };
 
 struct rgb { double r, g, b; };
 
@@ -47,7 +48,8 @@ static struct {
 struct app {
 	char *name, *cmd, *icon;
 	cairo_surface_t *picture; /* drawn once per scale; NULL with tried set: a letter instead */
-	bool tried;
+	bool tried, hit; /* hit: the name holds what was typed */
+	int order; /* the place in the full list */
 };
 
 struct buffer {
@@ -59,7 +61,10 @@ struct buffer {
 };
 
 static struct app *apps;
-static int napps;
+static int napps, nall; /* napps: the entries shown, which come first in apps[]; nall: all */
+static char query[64]; /* what was typed in the search field */
+static struct xkb_context *xkb;
+static struct xkb_state *keys;
 
 static char themes[MAX_THEMES][512]; /* directories, the first one wins */
 static int nthemes;
@@ -121,10 +126,42 @@ static void load_apps(void)
 		apps = realloc(apps, (napps + 1) * sizeof *apps);
 		if (!apps)
 			die("out of memory");
-		if (parse_line(line, &apps[napps]))
+		if (parse_line(line, &apps[napps])) {
+			apps[napps].order = napps;
 			napps++;
+		}
 	}
 	pclose(f);
+	nall = napps;
+}
+
+/* Does the name hold the text, whatever the case of the letters? */
+static bool matches(const char *name, const char *typed)
+{
+	char *a = g_utf8_casefold(name, -1), *b = g_utf8_casefold(typed, -1);
+	bool found = strstr(a, b) != NULL;
+	g_free(a);
+	g_free(b);
+	return found;
+}
+
+static int by_hit(const void *a, const void *b)
+{
+	const struct app *x = a, *y = b;
+	return x->hit != y->hit ? y->hit - x->hit : x->order - y->order;
+}
+
+/* Show only the entries whose name holds the query: they move to the front of apps[], in
+ * their old order. With a query the first one is selected, so Enter starts it. */
+static void search(void)
+{
+	napps = 0;
+	for (int i = 0; i < nall; i++)
+		napps += apps[i].hit = matches(apps[i].name, query);
+	qsort(apps, (size_t)nall, sizeof *apps, by_hit);
+	page = 0;
+	selected = query[0] && napps ? 0 : -1;
+	dirty = true;
 }
 
 /* --- icons ----------------------------------------------------------------- */
@@ -244,8 +281,9 @@ static void layout(void)
 	cols = cols < 1 ? 1 : cols > MAX_COLS ? MAX_COLS : cols;
 	rows = (height - 2 * EDGE) / CELL_H;
 	rows = rows < 1 ? 1 : rows > MAX_ROWS ? MAX_ROWS : rows;
-	int used_cols = napps < cols ? napps : cols;
-	int used_rows = (napps + cols - 1) / cols;
+	/* The place of the grid is for all entries: it stays where it is during a search. */
+	int used_cols = nall < cols ? nall : cols;
+	int used_rows = (nall + cols - 1) / cols;
 	if (used_rows > rows)
 		used_rows = rows;
 	grid_x = (width - used_cols * CELL_W) / 2;
@@ -395,6 +433,17 @@ static void draw(void)
 		int n = i - page * per_page;
 		draw_app(cr, label, letter, i, grid_x + n % cols * CELL_W, grid_y + n / cols * CELL_H);
 	}
+	/* The search field: what was typed, in the middle as the labels are. */
+	double fx = (width - FIELD_W) / 2.0;
+	int th;
+	rounded(cr, fx, FIELD_Y, FIELD_W, FIELD_H, 8);
+	cairo_set_source_rgba(cr, cfg.text.r, cfg.text.g, cfg.text.b, 0.10);
+	cairo_fill(cr);
+	pango_layout_set_text(label, "Search", -1);
+	pango_layout_get_pixel_size(label, NULL, &th);
+	text(cr, label, query[0] ? query : "Search", fx + 10, FIELD_Y + (FIELD_H - th) / 2.0, FIELD_W - 20, query[0] ? cfg.text : cfg.muted);
+	if (!napps)
+		text(cr, label, "No Results", 0, height / 2.0 - th, width, cfg.muted);
 	/* One dot per page, the current one in the text colour. */
 	for (int p = 0, all = pages(); all > 1 && p < all; p++) {
 		struct rgb c = p == page ? cfg.text : cfg.muted;
@@ -484,6 +533,8 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
 	int i = app_at(pointer_x, pointer_y);
 	if (button == BTN_LEFT && i >= 0)
 		launch(i);
+	if (pointer_y < FIELD_Y + FIELD_H && pointer_x >= (width - FIELD_W) / 2.0 && pointer_x < (width + FIELD_W) / 2.0)
+		return; /* the search field: typing goes there anyway */
 	quit();
 }
 
@@ -512,17 +563,46 @@ static const struct wl_pointer_listener pointer_listener = {
 	pointer_frame, pointer_axis_source, pointer_axis_stop, pointer_axis_discrete,
 };
 
+/* The layout, to know which letter a key types. */
 static void keyboard_keymap(void *data, struct wl_keyboard *k, uint32_t format, int32_t fd, uint32_t size)
 {
+	char *map = format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 ? mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
 	close(fd);
+	if (map == MAP_FAILED)
+		return;
+	if (!xkb)
+		xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+	struct xkb_keymap *keymap = xkb ? xkb_keymap_new_from_string(xkb, map, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
+	munmap(map, size);
+	if (!keymap)
+		return;
+	xkb_state_unref(keys);
+	keys = xkb_state_new(keymap);
+	xkb_keymap_unref(keymap);
+}
+
+/* Add what the key types to the query. False when it types nothing, or with Ctrl, Alt or Super. */
+static bool type_key(uint32_t key)
+{
+	char typed[8];
+	if (!keys || xkb_state_mod_name_is_active(keys, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0 ||
+			xkb_state_mod_name_is_active(keys, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0 ||
+			xkb_state_mod_name_is_active(keys, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0)
+		return false;
+	int n = xkb_state_key_get_utf8(keys, key + 8, typed, sizeof typed);
+	if (n < 1 || n >= (int)sizeof typed || (unsigned char)typed[0] < 0x20 || typed[0] == 0x7f ||
+			strlen(query) + (size_t)n >= sizeof query || (typed[0] == ' ' && !query[0]))
+		return false;
+	strcat(query, typed);
+	return true;
 }
 
 static void keyboard_enter(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s,
 	struct wl_array *keys) {}
 static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {}
 
-/* Key codes, not key symbols: these keys sit in one place on every layout, and typing a
- * name to search is what the launcher on Super+Space is for. */
+/* Key codes for the keys that sit in one place on every layout; any other key types into
+ * the search field. Esc empties the field first, and closes when it is empty. */
 static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t time,
 	uint32_t key, uint32_t state)
 {
@@ -530,7 +610,18 @@ static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial, uin
 		return;
 	int per_page = cols * rows, step = 0;
 	switch (key) {
-	case KEY_ESC: quit(); break;
+	case KEY_ESC:
+		if (!query[0])
+			quit();
+		query[0] = 0;
+		search();
+		return;
+	case KEY_BACKSPACE:
+		if (query[0]) {
+			*g_utf8_find_prev_char(query, query + strlen(query)) = 0;
+			search();
+		}
+		return;
 	case KEY_ENTER:
 	case KEY_KPENTER:
 		if (selected >= 0)
@@ -542,8 +633,13 @@ static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial, uin
 	case KEY_DOWN: step = cols; break;
 	case KEY_PAGEUP: step = -per_page; break;
 	case KEY_PAGEDOWN: step = per_page; break;
-	default: return;
+	default:
+		if (type_key(key))
+			search();
+		return;
 	}
+	if (!napps)
+		return;
 	int i = selected < 0 ? page * per_page : selected + step;
 	i = i < 0 ? 0 : i >= napps ? napps - 1 : i;
 	select_app(i);
@@ -554,7 +650,11 @@ static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial, uin
 }
 
 static void keyboard_modifiers(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t depressed,
-	uint32_t latched, uint32_t locked, uint32_t group) {}
+	uint32_t latched, uint32_t locked, uint32_t group)
+{
+	if (keys)
+		xkb_state_update_mask(keys, depressed, latched, locked, 0, 0, group);
+}
 static void keyboard_repeat(void *data, struct wl_keyboard *k, int32_t rate, int32_t delay) {}
 
 static const struct wl_keyboard_listener keyboard_listener = {
@@ -589,7 +689,7 @@ static void surface_scale(void *data, struct wl_surface *s, int32_t factor)
 	if (factor == scale || factor < 1)
 		return;
 	scale = factor;
-	for (int i = 0; i < napps; i++) {
+	for (int i = 0; i < nall; i++) {
 		if (apps[i].picture)
 			cairo_surface_destroy(apps[i].picture);
 		apps[i].picture = NULL;
@@ -695,7 +795,7 @@ static void self_test(void)
 	assert(!parse_line(bad, &a));
 
 	/* 1280 x 800 holds 8 columns and 5 rows; 50 entries make two pages. */
-	width = 1280, height = 800, napps = 50;
+	width = 1280, height = 800, napps = nall = 50;
 	layout();
 	assert(cols == 8 && rows == 5 && pages() == 2 && grid_x == 96 && grid_y == 80);
 	assert(app_at(96, 80) == 0 && app_at(96 + CELL_W, 80 + CELL_H) == 9 && app_at(95, 80) == -1);
@@ -703,7 +803,7 @@ static void self_test(void)
 	page = 1;
 	assert(app_at(96, 80) == 40 && app_at(96 + CELL_W, 80 + CELL_H) == 49 && app_at(96 + 2 * CELL_W, 80 + CELL_H) == -1);
 	/* Three entries sit in the middle of the screen. */
-	napps = 3, page = 0;
+	napps = nall = 3, page = 0;
 	layout();
 	assert(grid_x == (1280 - 3 * CELL_W) / 2 && grid_y == (800 - CELL_H) / 2 && pages() == 1);
 
@@ -725,6 +825,22 @@ static void self_test(void)
 	assert(!resolve("absent", path, sizeof path) && !resolve("", path, sizeof path));
 	snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
 	assert(system(cmd) == 0);
+	/* A search keeps the entries that hold the text, in their order, and selects the first. */
+	struct app three[] = {{.name = "Files", .order = 0}, {.name = "Firefox", .order = 1}, {.name = "Été", .order = 2}};
+	apps = three, nall = 3;
+	strcpy(query, "FI");
+	search();
+	assert(napps == 2 && selected == 0 && !strcmp(apps[0].name, "Files") && !strcmp(apps[1].name, "Firefox"));
+	strcpy(query, "été");
+	search();
+	assert(napps == 1 && !strcmp(apps[0].name, "Été"));
+	strcpy(query, "zz");
+	search();
+	assert(napps == 0 && selected == -1);
+	query[0] = 0;
+	search();
+	assert(napps == 3 && selected == -1 && !strcmp(apps[2].name, "Été"));
+	apps = NULL, napps = nall = 0;
 	struct rgb c = colour("0A84FF");
 	assert(c.r < 0.04 && c.g > 0.51 && c.g < 0.52 && c.b == 1);
 	puts("vola-apps: self-test passed");
