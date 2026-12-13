@@ -336,7 +336,8 @@ acpid bluetoothd crond dbus-daemonx2 dbus-run-sessio getty init iwd login ntpd p
 - **Processes.** 25 counted; `sshd`, two `sshd-session`, `sh` and `sed` belong to the measurement. That
   leaves 20. `setup-alpine` had put three serial gettys on this laptop; `install.sh` takes them out.
 - **Disk.** 1524 MB, above the target: 247 MB are firmware packages that `setup-alpine` chose.
-- `bin/verify.sh`: all 17 checks pass (VA-API only with `hardware=intel-i965`: H.264, HEVC, VP8, JPEG).
+- `bin/verify.sh`: 16 of 17 checks pass. The one that fails, VA-API, was checked by hand after
+  `hardware=intel-i965`: `vainfo` lists H.264, HEVC, VP8 and JPEG decoding.
 - **Checked over SSH:** drivers load at boot, Wi-Fi and DNS come back by themselves after the reboot,
   speaker and microphone are found, the Bluetooth controller is powered, the backlight is writable,
   automatic login starts the desktop, suspend (s2idle, timed wake-up after 30 s) resumes with Wi-Fi and
@@ -344,10 +345,12 @@ acpid bluetoothd crond dbus-daemonx2 dbus-run-sessio getty init iwd login ntpd p
 - **Not checked** (needs a person at the laptop): the list under "Manual checklist" below, the touch
   screen, sound from the speaker, the keyboard and touchpad inside the desktop.
 - **Open: two starts stopped at "Waiting for uevents to be processed".** It happened on two starts in a
-  row, in the step where udev loads the drivers. The six starts after that passed, with the same
-  settings, and the cause was not found. If it happens: hold the power button and start again; if it
-  stays, boot the Alpine installer stick, mount the disk and remove `udev-trigger` and `udev-settle` from
-  `etc/runlevels/sysinit` to get a console.
+  row, in the step where udev loads the drivers. The cause was not found. Six later starts passed, but
+  each of them ran a test service before udev that remounts `/`, so they do not show that the plain
+  setup is safe. The way out that worked: boot the Alpine installer stick, `mount` the disk on `/mnt`,
+  and in `/mnt/etc/runlevels/sysinit` remove `udev`, `udev-trigger` and `udev-settle` and link
+  `/etc/init.d/mdev` and `/etc/init.d/hwdrivers` there. The computer then starts to a console with
+  Wi-Fi; the desktop does not start in that state.
 
 ### Enabled services
 

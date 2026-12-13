@@ -120,6 +120,9 @@ Checked on Alpine 3.24.4 (`linux-lts` 6.18.66) in the QEMU test VM, 3 December 2
 
 ## Open risks
 
+- **A start that stops while udev loads the drivers.** Seen on two starts in a row of the one laptop
+  tested (Medion E2227T, 13 December 2026), at "Waiting for uevents to be processed". Not reproduced
+  afterwards and not explained; README, "Measured on a laptop", has the way out.
 - **Super+L may leave the desktop readable.** In the VM, after `swaylock -f` starts from the key binding,
   the old frame stays on screen until the next key press or repaint. Input is locked; the content is
   readable. Seen with labwc's GLES2 renderer on llvmpipe over virtio-gpu. With `vola-wm` (7 December 2026) the VM's screen after Super+L was
