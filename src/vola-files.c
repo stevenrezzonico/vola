@@ -1004,7 +1004,9 @@ static void places(void)
 	GDir *media = g_dir_open("/media", 0, NULL); /* USB sticks: bin/usb-mount puts them there */
 	for (const char *name; media && (name = g_dir_read_name(media));) {
 		char *path = g_build_filename("/media", name, NULL);
-		if (g_file_test(path, G_FILE_TEST_IS_DIR) && g_strcmp0(name, "cdrom") && g_strcmp0(name, "floppy") && g_strcmp0(name, "usb"))
+		/* only where a stick is mounted: an empty folder left behind is on /media's own disk */
+		GStatBuf here, up;
+		if (g_stat(path, &here) == 0 && g_stat("/media", &up) == 0 && S_ISDIR(here.st_mode) && here.st_dev != up.st_dev)
 			place_add(name, "drive-removable-media-symbolic", g_file_new_for_path(path), TRUE);
 		g_free(path);
 	}

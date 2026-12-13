@@ -138,7 +138,7 @@ in the bar.
 | Left click on an application | Start it, or bring its window forward; on the focused application: its next window |
 | Middle click | A new window |
 | Right click | Menu: its windows, New Window, Keep in Dock or Remove from Dock, Hide, Quit |
-| Right click on the first icon | Open; Turn Hiding On or Off (the setting "Hide the dock automatically") |
+| Right click on the first icon, or beside the icons | Turn Hiding On or Off (the setting "Hide the dock automatically") |
 | The Trash, the last icon after a line | Opens the Trash in Files; its picture shows whether something is in it. Right click: Open, Empty Trash |
 
 Files is `vola-files`, a file manager of this repository laid out like the Finder: back and forward, the

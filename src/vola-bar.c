@@ -1053,6 +1053,14 @@ static void trash_look(void)
 		snprintf(path, sizeof path, "%s/Trash", data);
 	else
 		snprintf(path, sizeof path, "%s/.local/share/Trash", home ? home : "");
+	strcat(path, "/files");
+	for (char *p = path + 1; (p = strchr(p, '/')); p++) { /* on a new home the folder is not there yet, and a watch needs it */
+		*p = 0;
+		mkdir(path, 0700);
+		*p = '/';
+	}
+	mkdir(path, 0700);
+	*strrchr(path, '/') = 0;
 	if (menu_watch >= 0)
 		inotify_add_watch(menu_watch, path, IN_CREATE | IN_MOVED_TO | IN_DELETE);
 	strcat(path, "/files");
@@ -1578,6 +1586,13 @@ static void menu_fill(int title, struct level *l)
 	}
 }
 
+/* The dock's own setting, in the menu of its first icon and of a right click beside the icons. */
+static void item_hiding(struct level *l)
+{
+	struct item *it = item_add(l, cfg.hide ? "Turn Hiding Off" : "Turn Hiding On", ACT_RUN);
+	snprintf(it->arg, sizeof it->arg, "f=~/.config/vola/dockhide; if [ -f $f ]; then rm $f; else echo on > $f; fi; theme-toggle apply");
+}
+
 /* The menu of a right click on a dock icon. */
 static void menu_fill_dock(struct app *a, struct level *l)
 {
@@ -1591,8 +1606,7 @@ static void menu_fill_dock(struct app *a, struct level *l)
 	snprintf(it->arg, sizeof it->arg, "%s", a->id);
 	if (a == dock.apps) { /* the grid of applications stays; the dock's own setting is here */
 		item_sep(l);
-		it = item_add(l, cfg.hide ? "Turn Hiding Off" : "Turn Hiding On", ACT_RUN);
-		snprintf(it->arg, sizeof it->arg, "f=~/.config/vola/dockhide; if [ -f $f ]; then rm $f; else echo on > $f; fi; theme-toggle apply");
+		item_hiding(l);
 		return;
 	}
 	if (dock.trash >= 0 && a - dock.apps >= dock.trash && a - dock.apps <= dock.trash + 1) {
@@ -1981,6 +1995,12 @@ static void click_bar(uint32_t button)
 static void click_dock(uint32_t button)
 {
 	int i = dock_at(pointer_x, pointer_y);
+	if (i < 0 && button == BTN_RIGHT && !dock.slide) { /* beside the icons, on the line before the Trash */
+		menu.level[0].n = 0;
+		item_hiding(&menu.level[0]);
+		menu.dbus = false;
+		menu_show(-1, (bar.width - dock.width) / 2 + pointer_x, -1);
+	}
 	if (i < 0 || dock.slide)
 		return;
 	struct app *a = &dock.apps[dock.shown[i]];
