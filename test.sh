@@ -159,4 +159,16 @@ Output: HDMI 1	61
 Input: Built-in Audio Analog Stereo  ●	55
 Mute microphone	mic" ] || fail "sound-menu rows"
 
+# autologin on a copy of an inittab: on (twice), off; the other lines and one backup stay.
+d=$t/autologin; mkdir "$d"
+printf 'tty1::respawn:/sbin/getty 38400 tty1\ntty2::respawn:/sbin/getty 38400 tty2\n' >"$d/inittab"
+cp "$d/inittab" "$d/first"
+al() { AUTOLOGIN_TAB=$d/inittab AUTOLOGIN_BACKUP=$d/backup sh bin/autologin "$@"; }
+[ "$(al status)" = off ] || fail "autologin: off at first"
+al on >/dev/null && al on >/dev/null || fail "autologin on"
+[ "$(al status)" = on ] || fail "autologin: on after on"
+grep -qx 'tty2::respawn:/sbin/getty 38400 tty2' "$d/inittab" || fail "autologin changed tty2"
+[ "$(find "$d/backup" -name inittab | wc -l)" -eq 1 ] || fail "autologin: one backup"
+al off >/dev/null && cmp -s "$d/inittab" "$d/first" || fail "autologin off gives the first file back"
+
 echo "all checks passed"

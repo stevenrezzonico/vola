@@ -179,6 +179,7 @@ in `~/.config/vola`:
 | Keyboard layout | as installed, or one of 14 layouts |
 | Brightness | a slider, where the machine has a backlight |
 | Volume, Mute | a slider and a switch for the default output |
+| Log in automatically | no password question on tty1 at the start. The switch opens a terminal that asks for your password. In a terminal: `doas autologin on` or `off`. Anyone who can switch the computer on then gets your session; the lock after idle time and tty2 still ask |
 | Resolution, Scale | of each display: the sizes it lists; 100, 125, 150 or 200 %. Kept in `~/.config/vola/outputs` and set again at login |
 | On or off, Position | with two or more displays: each one on or off, and right of, left of, above or below the first |
 | Sound devices, Wi-Fi, Bluetooth | buttons that open those menus |

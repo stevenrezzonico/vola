@@ -108,6 +108,7 @@ put() {
 	put "$here/system/$f" "/$f" "$mode"
 done
 put "$here/bin/usb-mount" /usr/local/sbin/usb-mount 755
+put "$here/bin/autologin" /usr/local/sbin/autologin 755
 for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock appimage-sync launcher desktop-menu; do
 	put "$here/bin/$f" "/usr/local/bin/$f" 755
 done

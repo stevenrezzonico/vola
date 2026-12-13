@@ -594,9 +594,50 @@ static void add_displays(GtkWidget *page)
 	}
 }
 
+/* --- automatic login -------------------------------------------------------------
+ * /usr/local/sbin/autologin (bin/autologin) changes /etc/inittab, as root. The switch
+ * opens a terminal where doas asks for the password; no rule lets it pass without one. */
+
+static gboolean login_switched(GtkSwitch *sw, gboolean on, gpointer data);
+
+static bool login_is_on(void)
+{
+	char *state = output_of("/usr/local/sbin/autologin status");
+	bool on = state && !strcmp(state, "on");
+	g_free(state);
+	return on;
+}
+
+/* The terminal closed: the switch shows what is true now (the password may have been wrong). */
+static void login_done(GPid pid, gint status, gpointer sw)
+{
+	g_spawn_close_pid(pid);
+	g_signal_handlers_block_by_func(sw, login_switched, NULL);
+	gtk_switch_set_active(GTK_SWITCH(sw), login_is_on());
+	g_signal_handlers_unblock_by_func(sw, login_switched, NULL);
+	gtk_widget_set_sensitive(GTK_WIDGET(sw), TRUE);
+}
+
+static gboolean login_switched(GtkSwitch *sw, gboolean on, gpointer data)
+{
+	char *argv[] = {"foot", "-T", "Log in automatically", "-W", "64x6", "-e", "doas", "/usr/local/sbin/autologin", on ? "on" : "off", NULL};
+	GPid pid;
+	if (g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &pid, NULL)) {
+		gtk_widget_set_sensitive(GTK_WIDGET(sw), FALSE);
+		g_child_watch_add(pid, login_done, sw);
+	}
+	return FALSE;
+}
+
 /* What a page has besides the settings in opts[]. */
 static void add_extras(GtkWidget *page, const char *name)
 {
+	if (!strcmp(name, "Desktop") && g_file_test("/usr/local/sbin/autologin", G_FILE_TEST_EXISTS)) {
+		GtkWidget *sw = gtk_switch_new();
+		gtk_switch_set_active(GTK_SWITCH(sw), login_is_on());
+		g_signal_connect(sw, "state-set", G_CALLBACK(login_switched), NULL);
+		row(page, "Log in automatically (asks for the password)", sw);
+	}
 	if (!strcmp(name, "Screen")) {
 		char *line = output_of("brightnessctl -m");
 		int percent = parse_brightness(line);

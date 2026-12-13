@@ -1,0 +1,53 @@
+#!/bin/sh
+# Log in on tty1 without the password question: on, off, or which it is.
+#
+# usage: autologin on|off|status      (on and off as root: doas autologin on)
+#
+# "on" makes getty on tty1 run this script in place of the login question, and the script,
+# run by getty, logs the owner of the desktop in. tty2 still asks for
+# the password. The change is for the next start: a running session stays.
+# Anyone who can switch the computer on then gets the owner's session and files.
+set -eu
+
+owner=@user_name@
+tab=${AUTOLOGIN_TAB:-/etc/inittab} # the variable is for test.sh
+auto="tty1::respawn:/sbin/getty -n -l /usr/local/sbin/autologin 38400 tty1"
+plain="tty1::respawn:/sbin/getty 38400 tty1"
+
+case ${1:-} in
+'' | --) # how getty runs it
+	if [ "$(id -u)" -eq 0 ] && [ "$(tty)" = /dev/tty1 ]; then
+		exec login -f "$owner"
+	fi
+	echo "usage: autologin on|off|status" >&2
+	exit 2
+	;;
+status)
+	if grep -qxF "$auto" "$tab"; then echo on; else echo off; fi
+	;;
+on | off)
+	[ -w "$tab" ] || { echo "autologin: run as root: doas autologin $1" >&2; exit 1; }
+	if [ "$1" = on ]; then new=$auto; else new=$plain; fi
+	tmp=$(mktemp)
+	sed "s|^tty1::respawn:.*|$new|" "$tab" >"$tmp"
+	if ! grep -qxF "$new" "$tmp"; then
+		rm -f "$tmp"
+		echo "autologin: $tab has no line for tty1" >&2
+		exit 1
+	fi
+	if ! cmp -s "$tmp" "$tab"; then
+		# The original first, as install.sh does for every file under /etc.
+		backup=${AUTOLOGIN_BACKUP:-/var/backups/vola}/$(date +%Y%m%d-%H%M%S)
+		mkdir -p "$backup/etc"
+		[ -e "$backup/etc/inittab" ] || cp -p "$tab" "$backup/etc/inittab" # the older one stays
+		cat "$tmp" >"$tab"
+		[ -n "${AUTOLOGIN_TAB:-}" ] || kill -HUP 1 # init reads inittab again
+	fi
+	rm -f "$tmp"
+	echo "Automatic login is $1 (from the next start)."
+	;;
+*)
+	echo "usage: autologin on|off|status" >&2
+	exit 2
+	;;
+esac

@@ -68,6 +68,7 @@ undo() {
 	undo "/${f#./}"
 done
 undo /usr/local/sbin/usb-mount
+undo /usr/local/sbin/autologin
 for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock appimage-sync launcher desktop-menu \
 	vola-bar vola-apps vola-wm vola-settings vola-files; do
 	undo "/usr/local/bin/$f"
