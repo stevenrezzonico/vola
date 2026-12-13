@@ -66,7 +66,7 @@ enum {
 };
 
 /* Nerd Font code points, the same ones the yambar configuration used. */
-#define I_VOLA "\U000F0816" /* a clover (Trifolium), from the Material Design set of the Nerd Font */
+#define I_VOLA "\u2618" /* a clover with three leaves (Trifolium) */
 #define I_BLUETOOTH "\U000F00AF"
 #define I_WIFI_OFF "\U000F05AA"
 #define I_ETHERNET "\U000F0317"
@@ -1568,6 +1568,8 @@ static void menu_close(void)
 	menu.depth = menu.w = menu.h = 0;
 	menu.title = -1;
 	dirty = dock.dirty = true;
+	if (cfg.hide) /* a hiding dock goes down with its menu, unless the pointer comes back to it */
+		dock.up = pointer_surface == dock.surface && dock.surface;
 }
 
 /* Size a level by its lines; lines that would not fit on the screen are dropped.
@@ -2514,7 +2516,7 @@ static void load_config(const char *path)
 static void self_test(void)
 {
 	const char *s = "aé…" I_VOLA;
-	assert(utf8_next(&s) == 'a' && utf8_next(&s) == 0xe9 && utf8_next(&s) == 0x2026 && utf8_next(&s) == 0xF0816 && !*s);
+	assert(utf8_next(&s) == 'a' && utf8_next(&s) == 0xe9 && utf8_next(&s) == 0x2026 && utf8_next(&s) == 0x2618 && !*s);
 	char buf[32];
 	truncate_chars(buf, sizeof buf, "été indien", 3);
 	assert(!strcmp(buf, "été…"));

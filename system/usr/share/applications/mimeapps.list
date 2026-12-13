@@ -1,0 +1,6 @@
+# Installed by Vola (install.sh): the programs that open folders and plain text, unless
+# the user's own ~/.config/mimeapps.list says otherwise. Without it GLib takes lf and micro,
+# which need a terminal.
+[Default Applications]
+inode/directory=vola-files.desktop
+text/plain=org.xfce.mousepad.desktop

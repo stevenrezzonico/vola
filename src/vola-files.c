@@ -329,6 +329,15 @@ static void reload_soon(void)
 	if (!reload_timer)
 		reload_timer = g_timeout_add(300, reload_now, NULL);
 }
+/* Only what changes the list: a file that is being written (a download) must not
+ * clear the selection again and again. */
+static void on_dir_changed(GFileMonitor *m, GFile *f, GFile *other, GFileMonitorEvent event, gpointer data)
+{
+	if (event == G_FILE_MONITOR_EVENT_CREATED || event == G_FILE_MONITOR_EVENT_DELETED ||
+			event == G_FILE_MONITOR_EVENT_RENAMED || event == G_FILE_MONITOR_EVENT_MOVED_IN ||
+			event == G_FILE_MONITOR_EVENT_MOVED_OUT)
+		reload_soon();
+}
 
 static void go(GFile *to, gboolean remember)
 {
@@ -363,9 +372,9 @@ static void go(GFile *to, gboolean remember)
 	g_list_free(rows);
 
 	g_clear_object(&dir_monitor);
-	dir_monitor = g_file_monitor_directory(dir, G_FILE_MONITOR_NONE, NULL, NULL);
+	dir_monitor = g_file_monitor_directory(dir, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
 	if (dir_monitor)
-		g_signal_connect(dir_monitor, "changed", G_CALLBACK(reload_soon), NULL);
+		g_signal_connect(dir_monitor, "changed", G_CALLBACK(on_dir_changed), NULL);
 	g_object_unref(home);
 	g_object_unref(trash);
 	g_free(name);
