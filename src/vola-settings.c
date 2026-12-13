@@ -222,7 +222,7 @@ static int by_name(gconstpointer a, gconstpointer b)
 	return g_strcmp0(*(char *const *)a, *(char *const *)b);
 }
 
-/* "Plain colour" and the pictures of ~/Pictures and its folders, as choices. */
+/* "Colours", "Plain colour" and the pictures of ~/Pictures and its folders, as choices. */
 static void add_pictures(GString *list, const char *dir, int depth)
 {
 	GDir *d = g_dir_open(dir, 0, NULL);
@@ -264,7 +264,7 @@ static void add_option(GtkWidget *page, const struct opt *o)
 	const char *choices = o->choices;
 	if (!choices) {
 		char *dir = g_build_filename(g_get_home_dir(), "Pictures", NULL);
-		pictures = g_string_new("Plain colour\tnone");
+		pictures = g_string_new("Colours\tnone\nPlain colour\tplain");
 		add_pictures(pictures, dir, 1);
 		g_free(dir);
 		choices = pictures->str;

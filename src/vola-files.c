@@ -1180,7 +1180,14 @@ int main(int argc, char **argv)
 	gtk_init(&argc, &argv);
 	icons = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	build();
-	GFile *start = argc > 1 ? g_file_new_for_commandline_arg(argv[1]) : home_dir();
+	if (argc > 1 && !strcmp(argv[1], "--empty-trash")) { /* from the dock's menu: ask, empty, leave */
+		cmd_empty_trash();
+		return 0;
+	}
+	GFile *start = argc > 1 && !strcmp(argv[1], "--trash") ? trash_dir() :
+		argc > 1 ? g_file_new_for_commandline_arg(argv[1]) : home_dir();
+	if (argc > 1 && !strcmp(argv[1], "--trash"))
+		g_file_make_directory_with_parents(start, NULL, NULL);
 	if (!is_dir(start)) { /* a file: show the folder it is in */
 		GFile *parent = g_file_get_parent(start);
 		g_object_unref(start);

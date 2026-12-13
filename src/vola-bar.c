@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <dirent.h>
 #include <unistd.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
@@ -59,7 +60,7 @@ enum {
 	HEIGHT = 28, MARGIN = 14, GAP = 16, ICON_PX = 15, MAXSEG = 48,
 	/* the dock: icon gap, padding of the panel, room under the icons for the dot, gap to the
 	 * screen edge, and the strip above the panel where an icon's name is shown */
-	DOCK_GAP = 6, DOCK_PAD = 6, DOCK_DOT = 9, DOCK_EDGE = 6, DOCK_LABEL = 34, MAXDOCK = 32,
+	DOCK_GAP = 6, DOCK_PAD = 6, DOCK_DOT = 9, DOCK_EDGE = 6, DOCK_LABEL = 34, MAXDOCK = 32, DOCK_SEP = 13,
 	/* menus */
 	ITEM_H = 24, SEP_H = 11, MENU_PAD = 5, MENU_SIDE = 22, MENU_MIN = 190, MENU_MAX = 460,
 	MAXITEM = 48, MAXLEVEL = 3, MAXTITLE = 16,
@@ -204,10 +205,19 @@ static struct {
 	int hover; /* index into shown[], -1 for none */
 	bool dirty;
 	bool up; /* a hiding dock: shown now */
+	int slide; /* how far below its place it is drawn, logical: 0 in sight, dock_h() out of sight */
+	int64_t slid; /* when slide last moved, in milliseconds */
+	struct wl_surface *edge; /* a hiding dock: an unseen strip along the screen's bottom edge that calls it up */
+	struct zwlr_layer_surface_v1 *edge_layer;
+	struct wp_viewport *edge_viewport;
+	struct wl_buffer *edge_buffer;
+	int trash; /* index into apps[] of the Trash, the last icon; its full twin follows it. -1: none */
+	bool full; /* the Trash holds something */
+	int sep_x; /* the line before the Trash, logical */
 	struct app apps[MAXDOCK];
 	int napps;
 	int shown[MAXDOCK], nshown; /* indices into apps[], in the dock's order */
-} dock = {.hover = -1};
+} dock = {.hover = -1, .trash = -1};
 
 static struct {
 	bool open;
@@ -851,10 +861,10 @@ static void pins_load(void)
 	for (size_t i = 0; f ? fgets(line, sizeof line, f) != NULL : i < sizeof first / sizeof first[0]; i++) {
 		if (f)
 			line[strcspn(line, "\n")] = 0;
-		if (!strcmp(line, "pcmanfm")) /* the file manager up to 13 December 2026 */
-			strcpy(line, "vola-files");
 		else
 			strcpy(line, first[i]);
+		if (!strcmp(line, "pcmanfm")) /* the file manager up to 13 December 2026 */
+			strcpy(line, "vola-files");
 		if (!plain_name(line) || app_find(line) || !(a = app_add(line)))
 			continue;
 		a->pinned = true;
@@ -863,6 +873,11 @@ static void pins_load(void)
 	}
 	if (f)
 		fclose(f);
+	/* The Trash and its picture when full: vola-apps knows the two names. */
+	if ((a = app_add("vola-trash")) && app_add("vola-trash-full") && strlen(ids) + 32 < sizeof ids) {
+		dock.trash = (int)(a - dock.apps);
+		strcat(ids, " vola-trash vola-trash-full");
+	}
 	apps_lookup(ids);
 }
 
@@ -896,6 +911,8 @@ static void dock_build(void)
 		if (dock.apps[i].pinned)
 			dock.shown[n++] = i;
 	for (struct toplevel *t = toplevels; t; t = t->next) {
+		if (n >= MAXDOCK - 1)
+			break;
 		struct app *a = app_find(t->app);
 		if (!a && (a = app_add(t->app)) && plain_name(t->app))
 			apps_lookup(t->app);
@@ -905,10 +922,16 @@ static void dock_build(void)
 		if (!there)
 			dock.shown[n++] = (int)(a - dock.apps);
 	}
+	int sep = 0;
+	if (dock.trash >= 0 && n < MAXDOCK) { /* last, after a line */
+		dock.shown[n++] = dock.trash + dock.full;
+		sep = DOCK_SEP;
+	}
 	dock.nshown = n;
 	for (int i = 0; i < n; i++)
-		dock.apps[dock.shown[i]].x = DOCK_SIDE + DOCK_PAD + i * (cfg.dock_icon + DOCK_GAP);
-	int w = 2 * DOCK_SIDE + 2 * DOCK_PAD + n * cfg.dock_icon + (n - 1) * DOCK_GAP;
+		dock.apps[dock.shown[i]].x = DOCK_SIDE + DOCK_PAD + i * (cfg.dock_icon + DOCK_GAP) + (i == n - 1 ? sep : 0);
+	dock.sep_x = sep ? dock.apps[dock.shown[n - 1]].x - (DOCK_GAP + DOCK_SEP) / 2 : -1;
+	int w = 2 * DOCK_SIDE + 2 * DOCK_PAD + n * cfg.dock_icon + (n - 1) * DOCK_GAP + sep;
 	if (dock.layer && w != dock.asked) {
 		dock.asked = w;
 		zwlr_layer_surface_v1_set_size(dock.layer, (uint32_t)w, (uint32_t)dock_h());
@@ -944,16 +967,15 @@ static void draw_dock(void)
 	if (!b)
 		return; /* stays dirty; drawn when a buffer comes back */
 	fill(b, PIXMAN_OP_SRC, 0, 0, w, h, &(pixman_color_t){0, 0, 0, 0});
-	if (cfg.hide && !dock.up) { /* out of sight: a strip at the screen's edge waits for the pointer */
+	if (dock.slide >= dock_h()) { /* out of sight: the strip along the screen's edge waits for the pointer */
 		struct wl_region *edge = wl_compositor_create_region(compositor);
-		wl_region_add(edge, 0, dock_h() - 2, dock.width, 2);
 		wl_surface_set_input_region(dock.surface, edge);
 		wl_region_destroy(edge);
 		show_buffer(dock.surface, b, s);
 		dock.dirty = false;
 		return;
 	}
-	int px = DOCK_SIDE * s, py = DOCK_LABEL * s, pw = w - 2 * DOCK_SIDE * s, ph = dock_panel_h() * s;
+	int px = DOCK_SIDE * s, py = (DOCK_LABEL + dock.slide) * s, pw = w - 2 * DOCK_SIDE * s, ph = dock_panel_h() * s;
 	rounded(b, px, py, pw, ph, 16 * s, &cfg.dock_edge);
 	rounded(b, px + s, py + s, pw - 2 * s, ph - 2 * s, 15 * s, &cfg.dock_bg);
 	for (int i = 0; i < dock.nshown; i++) {
@@ -976,7 +998,9 @@ static void draw_dock(void)
 		if (window_of(a->id))
 			rounded(b, x + icon / 2 - 2 * s, y + icon + 2 * s, 4 * s, 4 * s, 2 * s, &cfg.text);
 	}
-	if (dock.hover >= 0 && !menu.open) { /* the name of the icon under the pointer, above it */
+	if (dock.sep_x >= 0)
+		fill(b, PIXMAN_OP_OVER, dock.sep_x * s, py + (DOCK_PAD + 6) * s, s, icon - 12 * s, &cfg.dock_edge);
+	if (dock.hover >= 0 && !menu.open && !dock.slide) { /* the name of the icon under the pointer, above it */
 		struct app *a = &dock.apps[dock.shown[dock.hover]];
 		int tw = text_width(font_ui, a->name), lw = tw + 24 * s, lh = 26 * s;
 		int lx = a->x * s + icon / 2 - lw / 2;
@@ -989,11 +1013,62 @@ static void draw_dock(void)
 	}
 	/* Clicks above the panel, where the names are shown, belong to the windows there. */
 	struct wl_region *panel = wl_compositor_create_region(compositor);
-	wl_region_add(panel, DOCK_SIDE, DOCK_LABEL, dock.width - 2 * DOCK_SIDE, dock_panel_h() + DOCK_EDGE);
+	wl_region_add(panel, DOCK_SIDE, DOCK_LABEL + dock.slide, dock.width - 2 * DOCK_SIDE, dock_panel_h() + DOCK_EDGE);
 	wl_surface_set_input_region(dock.surface, panel);
 	wl_region_destroy(panel);
 	show_buffer(dock.surface, b, s);
 	dock.dirty = false;
+}
+
+/* A hiding dock comes up and goes down in about a fifth of a second. The loop wakes
+ * for this only while the dock is on its way. */
+static bool dock_sliding(void)
+{
+	return dock.surface && dock.slide != (cfg.hide && !dock.up ? dock_h() : 0);
+}
+static void dock_slide(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	int64_t now = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+	if (dock_sliding()) {
+		int to = cfg.hide && !dock.up ? dock_h() : 0, step = (int)((now - dock.slid) * dock_h() / 180);
+		if (now - dock.slid > 60)
+			step = 4; /* the first step after a rest */
+		if (step < 1)
+			return; /* too soon: keep the time, so that small waits add up */
+		dock.slide = dock.slide < to ? (dock.slide + step > to ? to : dock.slide + step) : (dock.slide - step < to ? to : dock.slide - step);
+		dock.dirty = true;
+	}
+	dock.slid = now;
+}
+
+/* Is something in the Trash? Looked at when the folder changes; the watch is set again
+ * each time, since Empty Trash removes the folder and makes a new one. */
+static void trash_look(void)
+{
+	const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+	char path[600];
+	if (data && data[0])
+		snprintf(path, sizeof path, "%s/Trash", data);
+	else
+		snprintf(path, sizeof path, "%s/.local/share/Trash", home ? home : "");
+	if (menu_watch >= 0)
+		inotify_add_watch(menu_watch, path, IN_CREATE | IN_MOVED_TO | IN_DELETE);
+	strcat(path, "/files");
+	if (menu_watch >= 0)
+		inotify_add_watch(menu_watch, path, IN_CREATE | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM);
+	bool full = false;
+	DIR *d = opendir(path);
+	for (struct dirent *e; d && !full && (e = readdir(d));)
+		full = strcmp(e->d_name, ".") && strcmp(e->d_name, "..");
+	if (d)
+		closedir(d);
+	if (full != dock.full) {
+		dock.full = full;
+		if (dock.napps)
+			dock_build();
+	}
 }
 
 /* --- the bar ---------------------------------------------------------------- */
@@ -1514,8 +1589,19 @@ static void menu_fill_dock(struct app *a, struct level *l)
 	item_sep(l);
 	it = item_add(l, a == dock.apps ? "Open" : w ? "New Window" : "Open", ACT_NEW);
 	snprintf(it->arg, sizeof it->arg, "%s", a->id);
-	if (a == dock.apps) /* the grid of applications stays */
+	if (a == dock.apps) { /* the grid of applications stays; the dock's own setting is here */
+		item_sep(l);
+		it = item_add(l, cfg.hide ? "Turn Hiding Off" : "Turn Hiding On", ACT_RUN);
+		snprintf(it->arg, sizeof it->arg, "f=~/.config/vola/dockhide; if [ -f $f ]; then rm $f; else echo on > $f; fi; theme-toggle apply");
 		return;
+	}
+	if (dock.trash >= 0 && a - dock.apps >= dock.trash && a - dock.apps <= dock.trash + 1) {
+		item_sep(l);
+		it = item_add(l, "Empty Trash…", ACT_RUN);
+		snprintf(it->arg, sizeof it->arg, "vola-files --empty-trash");
+		it->enabled = dock.full;
+		return;
+	}
 	item_sep(l);
 	it = item_add(l, a->pinned ? "Remove from Dock" : "Keep in Dock", a->pinned ? ACT_UNPIN : ACT_PIN);
 	snprintf(it->arg, sizeof it->arg, "%s", a->id);
@@ -1895,7 +1981,7 @@ static void click_bar(uint32_t button)
 static void click_dock(uint32_t button)
 {
 	int i = dock_at(pointer_x, pointer_y);
-	if (i < 0 || (cfg.hide && !dock.up))
+	if (i < 0 || dock.slide)
 		return;
 	struct app *a = &dock.apps[dock.shown[i]];
 	struct toplevel *w = window_of(a->id);
@@ -1922,12 +2008,13 @@ static void pointer_moved(void)
 	if (now != bar.hover)
 		dirty = true;
 	/* A hiding dock is up while the pointer is on it, and while its menu is open. */
-	bool up = dock.surface && (pointer_surface == dock.surface || (menu.open && menu.title < 0));
+	bool up = dock.surface && (pointer_surface == dock.surface || (dock.edge && pointer_surface == dock.edge) ||
+		(menu.open && menu.title < 0));
 	if (cfg.hide && up != dock.up) {
 		dock.up = up;
 		dock.dirty = true;
 	}
-	now = pointer_surface == dock.surface && dock.surface && (dock.up || !cfg.hide) ? dock_at(pointer_x, pointer_y) : -1;
+	now = pointer_surface == dock.surface && dock.surface && !dock.slide ? dock_at(pointer_x, pointer_y) : -1;
 	if (now != dock.hover) {
 		dock.hover = now;
 		dock.dirty = true;
@@ -2106,6 +2193,12 @@ static void bar_destroy(void)
 	if (!bar.surface)
 		return;
 	menu_close();
+	if (dock.edge) {
+		wp_viewport_destroy(dock.edge_viewport);
+		zwlr_layer_surface_v1_destroy(dock.edge_layer);
+		wl_surface_destroy(dock.edge);
+		dock.edge = NULL;
+	}
 	if (dock.surface) {
 		zwlr_layer_surface_v1_destroy(dock.layer);
 		wl_surface_destroy(dock.surface);
@@ -2143,6 +2236,16 @@ static void bar_closed(void *data, struct zwlr_layer_surface_v1 *l)
 }
 static const struct zwlr_layer_surface_v1_listener bar_listener = {bar_configure, bar_closed};
 static const struct zwlr_layer_surface_v1_listener dock_listener = {dock_configure, bar_closed};
+static void edge_configure(void *data, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h)
+{
+	zwlr_layer_surface_v1_ack_configure(l, serial);
+	if (!dock.edge_buffer)
+		dock.edge_buffer = wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(pixel_manager, 0, 0, 0, 0);
+	wl_surface_attach(dock.edge, dock.edge_buffer, 0, 0);
+	wp_viewport_set_destination(dock.edge_viewport, (int32_t)(w ? w : 1), (int32_t)(h ? h : 1));
+	wl_surface_commit(dock.edge);
+}
+static const struct zwlr_layer_surface_v1_listener edge_listener = {edge_configure, bar_closed};
 
 /* The bar and the dock go on the first screen. The bar keeps its strip at the top; the
  * dock keeps its panel's height at the bottom, and is above the windows so that the
@@ -2171,6 +2274,18 @@ static void bar_create(void)
 	zwlr_layer_surface_v1_set_exclusive_zone(dock.layer, cfg.hide ? 0 : dock_panel_h() + DOCK_EDGE + 4);
 	dock.up = false;
 	dock.asked = 0;
+	dock.slide = cfg.hide ? dock_h() : 0;
+	if (cfg.hide && pixel_manager && viewporter) { /* the whole bottom edge calls the dock up, as wide as the screen */
+		dock.edge = wl_compositor_create_surface(compositor);
+		dock.edge_viewport = wp_viewporter_get_viewport(viewporter, dock.edge);
+		dock.edge_layer = zwlr_layer_shell_v1_get_layer_surface(shell, dock.edge, bar.out->wl,
+			ZWLR_LAYER_SHELL_V1_LAYER_TOP, "dock-edge");
+		zwlr_layer_surface_v1_add_listener(dock.edge_layer, &edge_listener, NULL);
+		zwlr_layer_surface_v1_set_size(dock.edge_layer, 0, 2);
+		zwlr_layer_surface_v1_set_anchor(dock.edge_layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+			ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+		wl_surface_commit(dock.edge);
+	}
 	if (!dock.napps)
 		pins_load();
 	dock_build(); /* sets the size and commits */
@@ -2312,14 +2427,53 @@ static struct wl_buffer *picture(int w, int h)
 	return buffer;
 }
 
-/* The desktop: the chosen picture, or else the colour as one pixel stretched by the
- * compositor, which costs no memory at all. */
+/* The desktop without a picture: four colours, one in each corner, running into each
+ * other. Drawn small (250 KB) and stretched by the compositor, whatever the screen's size,
+ * with a little noise against bands; unmapped here once it is sent. */
+static struct wl_buffer *gradient(void)
+{
+	enum { GW = 320, GH = 200 };
+	static const uint8_t light[4][3] = {{0x9C, 0xC2, 0xF2}, {0xC4, 0xB2, 0xF0}, {0xF2, 0xC0, 0xD6}, {0xF8, 0xDC, 0xB8}};
+	static const uint8_t dark[4][3] = {{0x14, 0x28, 0x52}, {0x34, 0x22, 0x62}, {0x4C, 0x20, 0x4E}, {0x1C, 0x18, 0x2C}};
+	const uint8_t (*c)[3] = cfg.bg.red + cfg.bg.green + cfg.bg.blue < 3 * 0x8000 ? dark : light;
+	size_t size = GW * GH * 4;
+	int fd = memfd_create("vola-bar-desktop", MFD_CLOEXEC);
+	uint32_t *data = fd >= 0 && ftruncate(fd, (off_t)size) == 0 ? mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+	struct wl_buffer *buffer = NULL;
+	uint32_t seed = 1;
+	if (data != MAP_FAILED) {
+		for (int y = 0; y < GH; y++)
+			for (int x = 0; x < GW; x++) {
+				double u = x / (GW - 1.0), v = y / (GH - 1.0);
+				u = u * u * (3 - 2 * u), v = v * v * (3 - 2 * v); /* slow at the corners, quick in the middle */
+				uint32_t px = 0xff;
+				seed = seed * 1103515245u + 12345u;
+				double noise = (seed >> 16 & 255) / 255.0; /* in place of the usual half, before rounding down */
+				for (int k = 0; k < 3; k++)
+					px = px << 8 | (uint32_t)((c[0][k] * (1 - u) + c[1][k] * u) * (1 - v) + (c[2][k] * (1 - u) + c[3][k] * u) * v + noise);
+				data[y * GW + x] = px;
+			}
+		munmap(data, size);
+		struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)size);
+		buffer = wl_shm_pool_create_buffer(pool, 0, GW, GH, GW * 4, WL_SHM_FORMAT_XRGB8888);
+		wl_shm_pool_destroy(pool);
+	}
+	if (fd >= 0)
+		close(fd);
+	return buffer;
+}
+
+/* The desktop: the chosen picture; without one, the colours above; with "plain" in the
+ * file, the one colour as one pixel stretched by the compositor. */
 static void bg_configure(void *data, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h)
 {
 	struct output *o = data;
 	zwlr_layer_surface_v1_ack_configure(l, serial);
-	struct wl_buffer *pic = cfg.wallpaper[0] && w && h && w * o->scale <= 16384 && h * o->scale <= 16384 ?
+	bool plain = !strcmp(cfg.wallpaper, "plain");
+	struct wl_buffer *pic = cfg.wallpaper[0] && !plain && w && h && w * o->scale <= 16384 && h * o->scale <= 16384 ?
 		picture((int)w * o->scale, (int)h * o->scale) : NULL;
+	if (!pic && !plain)
+		pic = gradient();
 	if (!pic && !o->bg_buffer)
 		o->bg_buffer = wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(pixel_manager,
 			cfg.bg.red * 0x10001u, cfg.bg.green * 0x10001u, cfg.bg.blue * 0x10001u, 0xffffffffu);
@@ -2645,6 +2799,7 @@ int main(int argc, char **argv)
 		menu_watch = -1;
 	}
 	menu_address();
+	trash_look();
 	update_network();
 	tick();
 
@@ -2660,8 +2815,9 @@ int main(int argc, char **argv)
 		draw_menu();
 		if (wl_display_flush(display) < 0 && errno != EAGAIN)
 			break;
-		if (poll(fds, 6, -1) < 0 && errno != EINTR)
+		if (poll(fds, 6, dock_sliding() ? 12 : -1) < 0 && errno != EINTR)
 			break;
+		dock_slide();
 		if (fds[0].revents & POLLIN) {
 			if (wl_display_read_events(display) < 0)
 				break;
@@ -2697,6 +2853,7 @@ int main(int argc, char **argv)
 			while (read(menu_watch, scratch, sizeof scratch) > 0)
 				;
 			menu_address();
+			trash_look();
 		}
 		if (fds[5].revents && bus && !bus_read())
 			fds[5].fd = -1; /* the session bus is gone: poll skips it */

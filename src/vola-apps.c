@@ -812,6 +812,10 @@ static int dock_entries(int px, int n, char **ids)
 			strcpy(name, "Applications");
 			strcpy(exec, "vola-apps");
 			strcpy(icon, "view-app-grid");
+		} else if (!strncmp(id, "vola-trash", 10)) { /* nor has the Trash, empty or full */
+			strcpy(name, "Trash");
+			strcpy(exec, "vola-files --trash");
+			strcpy(icon, id[10] ? "user-trash-full" : "user-trash");
 		} else {
 			desktop_entry(id, name, exec, icon, sizeof name);
 		}
