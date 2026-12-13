@@ -95,6 +95,65 @@ button:active,
 button:checked {
   background-color: #@border@;
 }
+/* Push buttons as on a Mac: lighter than what they lie on, small corners, a faint shadow. */
+button.text-button,
+button.combo,
+combobox button {
+  background-color: shade(#@surface@, 1.5);
+  border-radius: 6px;
+  box-shadow: 0 1px 1px alpha(black, 0.08);
+}
+button.text-button:hover,
+combobox button:hover {
+  background-color: shade(#@surface@, 1.3);
+}
+button.text-button:active {
+  background-color: #@border@;
+}
+button.suggested-action,
+button.suggested-action:hover {
+  background-color: #@accent@;
+  border-color: #@accent@;
+  color: #@on_accent@;
+}
+button.destructive-action {
+  color: #@critical@;
+}
+/* The buttons under a question: apart, not one joined strip. */
+.dialog-action-area {
+  margin: 4px 14px 14px 14px;
+}
+.dialog-action-area button {
+  margin: 0 4px;
+  padding: 4px 16px;
+  border: 1px solid #@border@;
+  border-radius: 6px;
+}
+messagedialog .titlebar,
+messagedialog box.dialog-vbox {
+  border: none;
+}
+/* Switches: a white knob in a pill. */
+switch {
+  min-width: 40px;
+  min-height: 22px;
+  border: none;
+  border-radius: 99px;
+  background-color: #@border@;
+  background-image: none;
+  box-shadow: none;
+  font-size: 0;
+}
+switch slider {
+  min-width: 20px;
+  min-height: 20px;
+  margin: 1px;
+  border: none;
+  border-radius: 99px;
+  background-color: white;
+  background-image: none;
+  box-shadow: 0 1px 2px alpha(black, 0.3);
+}
 button.suggested-action {
   background-color: #@accent@;
   border-color: #@accent@;
@@ -120,6 +179,7 @@ entry {
 }
 entry:focus {
   border-color: #@accent@;
+  box-shadow: 0 0 0 2px alpha(#@accent@, 0.35); /* the focus ring */
 }
 spinbutton button {
   border: none;
@@ -184,7 +244,7 @@ headerbar:backdrop,
   color: #@muted@;
 }
 headerbar .title {
-  font-weight: normal;
+  font-weight: 600;
 }
 
 /* 12 px circles at a 20 px pitch, as on the compositor's title bars. */
@@ -206,3 +266,53 @@ headerbar button.titlebutton.close { background-color: #@critical@; }
 headerbar button.titlebutton.minimize { background-color: #@warn@; }
 headerbar button.titlebutton.maximize { background-color: #@ok@; }
 headerbar button.titlebutton:backdrop { background-color: #@border@; }
+
+/* ---- Settings (src/vola-settings.c) ----
+ * The pages at the left as round rows; each page's settings as the lines of one card. */
+stacksidebar list {
+  background-color: #@surface@;
+  padding: 10px 8px;
+}
+stacksidebar row {
+  border-radius: 6px;
+  padding: 5px 10px;
+  margin: 1px 0;
+}
+stacksidebar row:selected {
+  background-color: #@accent@;
+  color: #@on_accent@;
+}
+stacksidebar separator {
+  min-height: 0;
+  background-color: transparent;
+}
+.vs-title {
+  font-weight: bold;
+  font-size: 1.25em;
+  margin-bottom: 14px;
+}
+.vs-card {
+  background-color: shade(#@surface@, 1.12);
+  border: 1px solid #@border@;
+  border-radius: 10px;
+}
+.vs-row {
+  padding: 8px 14px;
+  min-height: 30px;
+  border-bottom: 1px solid #@border@;
+}
+.vs-row:last-child {
+  border-bottom: none;
+}
+
+/* ---- lists of places and files (file chooser) ---- */
+placessidebar row {
+  border-radius: 6px;
+  margin: 1px 6px;
+}
+treeview.view header button {
+  background-color: #@surface@;
+  border-radius: 0;
+  border-width: 0 0 1px 0;
+  box-shadow: none;
+}

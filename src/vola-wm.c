@@ -489,7 +489,7 @@ static int text_width(const char *text)
 static void load_font(int scale)
 {
 	char name[96], dpi[32];
-	snprintf(name, sizeof name, "%s:size=%s", cfg.font, cfg.font_size);
+	snprintf(name, sizeof name, "%s:size=%s:weight=semibold", cfg.font, cfg.font_size); /* titles are a little heavy, as on a Mac */
 	snprintf(dpi, sizeof dpi, "dpi=%d", 96 * scale);
 	struct fcft_font *f = fcft_from_name(1, (const char *[]){name}, dpi);
 	if (!f)

@@ -191,6 +191,7 @@ static void apply(const struct opt *o)
 static GtkWidget *row(GtkWidget *page, const char *label, GtkWidget *control)
 {
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 24), *text = gtk_label_new(label);
+	gtk_style_context_add_class(gtk_widget_get_style_context(box), "vs-row"); /* gtk.css: a line of the page's card */
 	gtk_widget_set_halign(text, GTK_ALIGN_START);
 	gtk_widget_set_hexpand(text, TRUE);
 	gtk_widget_set_valign(control, GTK_ALIGN_CENTER);
@@ -480,7 +481,7 @@ int main(int argc, char **argv)
 	GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL), *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 	GtkWidget *stack = gtk_stack_new(), *sidebar = gtk_stack_sidebar_new();
 	gtk_window_set_title(GTK_WINDOW(window), "Settings");
-	gtk_window_set_default_size(GTK_WINDOW(window), 720, 460);
+	gtk_window_set_default_size(GTK_WINDOW(window), 720, 480);
 	gtk_window_set_icon_name(GTK_WINDOW(window), "vola-settings");
 	g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
 	gtk_stack_sidebar_set_stack(GTK_STACK_SIDEBAR(sidebar), GTK_STACK(stack));
@@ -491,13 +492,20 @@ int main(int argc, char **argv)
 	gtk_container_add(GTK_CONTAINER(window), box);
 
 	for (size_t p = 0; p < G_N_ELEMENTS(pages); p++) {
-		GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 18);
-		gtk_container_set_border_width(GTK_CONTAINER(page), 28);
+		/* The page's name, then its settings as the lines of one card. */
+		GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+		GtkWidget *name = gtk_label_new(pages[p]);
+		gtk_widget_set_halign(name, GTK_ALIGN_START);
+		gtk_style_context_add_class(gtk_widget_get_style_context(name), "vs-title");
+		gtk_style_context_add_class(gtk_widget_get_style_context(page), "vs-card");
+		gtk_container_set_border_width(GTK_CONTAINER(outer), 24);
+		gtk_box_pack_start(GTK_BOX(outer), name, FALSE, FALSE, 0);
+		gtk_box_pack_start(GTK_BOX(outer), page, FALSE, FALSE, 0);
 		for (size_t i = 0; i < G_N_ELEMENTS(opts); i++)
 			if (!strcmp(opts[i].page, pages[p]))
 				add_option(page, &opts[i]);
 		add_extras(page, pages[p]);
-		gtk_stack_add_titled(GTK_STACK(stack), page, pages[p], pages[p]);
+		gtk_stack_add_titled(GTK_STACK(stack), outer, pages[p], pages[p]);
 	}
 	gtk_widget_show_all(window);
 	if (argc > 1)

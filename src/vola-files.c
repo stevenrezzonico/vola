@@ -154,7 +154,7 @@ static int ask(const char *what, const char *detail, const char *one, const char
 	gtk_dialog_add_button(GTK_DIALOG(d), "Cancel", 0);
 	if (two)
 		gtk_dialog_add_button(GTK_DIALOG(d), two, 2);
-	gtk_dialog_add_button(GTK_DIALOG(d), one, 1);
+	gtk_style_context_add_class(gtk_widget_get_style_context(gtk_dialog_add_button(GTK_DIALOG(d), one, 1)), "suggested-action");
 	int answer = gtk_dialog_run(GTK_DIALOG(d));
 	gtk_widget_destroy(d);
 	return answer == 1 || answer == 2 ? answer : 0;
