@@ -78,6 +78,9 @@
 
 /* Logical pixels. The title bar: 12 px circles at a 20 px pitch, as the labwc theme had. */
 enum { TITLE_H = 28, BORDER = 1, GRIP = 6, BUTTON = 20, DOT = 6, MAX_BINDS = 64, MAX_DEVICES = 16 };
+/* A window's shadow: how far it reaches, how far it hangs down, and the side of the one
+ * small picture all windows share (its middle is stretched). */
+enum { SHADOW = 36, SHADOW_DROP = 10, SHADOW_R = 10, SHADOW_C = SHADOW + SHADOW_R, SHADOW_T = 2 * SHADOW_C + 2 };
 enum { MOD_MASK = WLR_MODIFIER_SHIFT | WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT | WLR_MODIFIER_LOGO };
 enum cursor_mode { PASS, MOVE, RESIZE };
 enum part { PART_NONE, PART_SURFACE, PART_TITLE, PART_CLOSE, PART_ICONIFY, PART_MAX, PART_EDGE };
@@ -123,7 +126,7 @@ struct view {
 	struct wlr_xdg_toplevel *toplevel;
 	struct wlr_scene_tree *frame, *content;
 	struct wlr_scene_rect *grip, *sides[3]; /* left, right, bottom */
-	struct wlr_scene_buffer *title;
+	struct wlr_scene_buffer *title, *shadow[8]; /* shadow: four corners, then top, bottom, left, right */
 	struct wlr_foreign_toplevel_handle_v1 *handle;
 	struct wlr_xdg_toplevel_decoration_v1 *deco;
 	int x, y, w, h; /* the frame's place in the layout; the content's size */
@@ -131,7 +134,7 @@ struct view {
 	bool mapped, decorated, maximized, fullscreen, minimized, active;
 	uint32_t tiled; /* enum wlr_edges, for a half-screen window */
 	int title_w, title_scale; /* what the title picture was drawn for */
-	bool title_active;
+	bool title_active, title_hover;
 	struct wl_listener map, unmap, commit, destroy, request_move, request_resize, request_maximize,
 		request_fullscreen, request_minimize, set_title, set_app_id;
 	struct wl_listener h_activate, h_close, h_minimize, h_maximize;
@@ -191,6 +194,8 @@ static struct wlr_box grab_box; /* the frame's place and the content's size at t
 static uint32_t grab_edges;
 static double press_x, press_y; /* layout position of the surface that took a button press */
 static struct view *cycling; /* Alt+Tab in progress */
+static struct view *hovered; /* the window whose three buttons have the pointer */
+static struct wlr_buffer *shadow_tile;
 static uint32_t last_title_click;
 static struct view *last_title_view;
 
@@ -404,6 +409,44 @@ static void blend(uint32_t *px, uint32_t rgb, double cover)
 	*px = out;
 }
 
+/* A line from one point to another, with round ends. */
+static void stroke(uint32_t *data, int w, int h, double x0, double y0, double x1, double y1, double half, uint32_t rgb, double strength)
+{
+	double dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy;
+	for (int y = (int)(fmin(y0, y1) - half - 1); y <= (int)(fmax(y0, y1) + half + 1); y++)
+		for (int x = (int)(fmin(x0, x1) - half - 1); x <= (int)(fmax(x0, x1) + half + 1); x++) {
+			if (x < 0 || x >= w || y < 0 || y >= h)
+				continue;
+			double px = x + 0.5 - x0, py = y + 0.5 - y0, t = len2 > 0 ? (px * dx + py * dy) / len2 : 0;
+			t = t < 0 ? 0 : t > 1 ? 1 : t;
+			double d = sqrt((px - t * dx) * (px - t * dx) + (py - t * dy) * (py - t * dy)), cover = half - d + 0.5;
+			blend(&data[y * w + x], rgb, (cover > 1 ? 1 : cover) * strength);
+		}
+}
+
+/* The shadow of a box with round corners, as one small picture: black, densest under
+ * the box, fading to nothing SHADOW pixels out. Every window shows pieces of it. */
+static struct wlr_buffer *shadow_make(void)
+{
+	struct pixels *p = calloc(1, sizeof *p);
+	p->data = calloc((size_t)SHADOW_T * SHADOW_T, 4);
+	wlr_buffer_init(&p->base, &pixels_impl, SHADOW_T, SHADOW_T);
+	for (int y = 0; y < SHADOW_T; y++)
+		for (int x = 0; x < SHADOW_T; x++) {
+			/* signed distance to the box, whose corners have the radius SHADOW_R; a soft edge:
+			 * half dense where the box ends, as a blurred shadow is */
+			double cx = x + 0.5, cy = y + 0.5, lo = SHADOW_C, hi = SHADOW_T - SHADOW_C;
+			double qx = cx < lo ? lo - cx : cx > hi ? cx - hi : 0, qy = cy < lo ? lo - cy : cy > hi ? cy - hi : 0;
+			double in = fmax(fmax(lo - cx, cx - hi), fmax(lo - cy, cy - hi)); /* below zero in the middle */
+			double d = sqrt(qx * qx + qy * qy) + fmin(in, 0) - SHADOW_R, t = (SHADOW - d) / (SHADOW + SHADOW_R);
+			t = t < 0 ? 0 : t > 1 ? 1 : t;
+			p->data[y * SHADOW_T + x] = (uint32_t)(0.32 * t * t * 255 + 0.5) << 24;
+		}
+	return &p->base;
+}
+
+static bool no_input(struct wlr_scene_buffer *b, double *sx, double *sy) { return false; }
+
 /* How much of a pixel lies inside a bar whose two top corners are rounded with radius r. */
 static double bar_cover(int x, int y, int w, double r)
 {
@@ -484,8 +527,22 @@ static void draw_title(struct view *v)
 		for (int y = (int)(cy - rr - 1); y <= (int)(cy + rr + 1); y++)
 			for (int x = (int)(cx - rr - 1); x <= (int)(cx + rr + 1); x++)
 				if (x >= 0 && x < w && y >= 0 && y < h)
-					blend(&p->data[y * w + x], v->active ? dots[i] : cfg.border,
+					blend(&p->data[y * w + x], v->active || v == hovered ? dots[i] : cfg.border,
 						rr - sqrt((x + 0.5 - cx) * (x + 0.5 - cx) + (y + 0.5 - cy) * (y + 0.5 - cy)) + 0.5);
+	}
+	if (v == hovered) { /* under the pointer the buttons say what they do: close, minimize, zoom */
+		double cy = h / 2.0, a = 3 * s, half = 0.6 * s;
+		for (int i = 0; i < 3; i++) {
+			double cx = (8 + BUTTON * i + BUTTON / 2.0) * s;
+			if (i == 0) {
+				stroke(p->data, w, h, cx - a * 0.8, cy - a * 0.8, cx + a * 0.8, cy + a * 0.8, half, 0, 0.6);
+				stroke(p->data, w, h, cx - a * 0.8, cy + a * 0.8, cx + a * 0.8, cy - a * 0.8, half, 0, 0.6);
+			} else {
+				stroke(p->data, w, h, cx - a, cy, cx + a, cy, half, 0, 0.6);
+				if (i == 2)
+					stroke(p->data, w, h, cx, cy - a, cx, cy + a, half, 0, 0.6);
+			}
+		}
 	}
 	const char *title = v->toplevel->title ? v->toplevel->title : "";
 	int side = (8 + 3 * BUTTON + 8) * s, room = w - 2 * side, tw = text_width(title);
@@ -498,7 +555,7 @@ static void draw_title(struct view *v)
 	wlr_scene_buffer_set_buffer(v->title, &p->base);
 	wlr_scene_buffer_set_dest_size(v->title, v->w + 2 * BORDER, TITLE_H);
 	wlr_buffer_drop(&p->base);
-	v->title_w = v->w, v->title_scale = s, v->title_active = v->active;
+	v->title_w = v->w, v->title_scale = s, v->title_active = v->active, v->title_hover = v == hovered;
 }
 
 /* Lay the frame out around the content, for the size the client has drawn. */
@@ -512,6 +569,27 @@ static void view_decorate(struct view *v, bool redraw)
 	wlr_scene_node_set_enabled(&v->grip->node, show && !v->maximized);
 	for (int i = 0; i < 3; i++)
 		wlr_scene_node_set_enabled(&v->sides[i]->node, show);
+	bool shade = show && !v->maximized && !v->tiled;
+	for (int i = 0; i < 8; i++)
+		wlr_scene_node_set_enabled(&v->shadow[i]->node, shade);
+	if (shade) {
+		/* The shared picture in nine pieces, the middle one left out: corners as they are,
+		 * the sides stretched. It hangs SHADOW_DROP below the window, as light from above. */
+		int fw = v->w + 2 * BORDER, fh = v->h + TITLE_H + BORDER, c = SHADOW_C, t = SHADOW_T, e = SHADOW, r = SHADOW_R, d = SHADOW_DROP;
+		int mw = fw - 2 * r > 0 ? fw - 2 * r : 1, mh = fh - 2 * r > 0 ? fh - 2 * r : 1;
+		const struct { int sx, sy, sw, sh, x, y, w, h; } part[8] = {
+			{0, 0, c, c, -e, -e + d, c, c}, {t - c, 0, c, c, fw - r, -e + d, c, c},
+			{0, t - c, c, c, -e, fh - r + d, c, c}, {t - c, t - c, c, c, fw - r, fh - r + d, c, c},
+			{c, 0, 2, e, r, -e + d, mw, e}, {c, t - e - d, 2, e + d, r, fh, mw, e + d},
+			{0, c, e, 2, -e, r + d, e, mh}, {t - e, c, e, 2, fw, r + d, e, mh},
+		};
+		for (int i = 0; i < 8; i++) {
+			wlr_scene_buffer_set_source_box(v->shadow[i], &(struct wlr_fbox){part[i].sx, part[i].sy, part[i].sw, part[i].sh});
+			wlr_scene_buffer_set_dest_size(v->shadow[i], part[i].w, part[i].h);
+			wlr_scene_node_set_position(&v->shadow[i]->node, part[i].x, part[i].y);
+			wlr_scene_buffer_set_opacity(v->shadow[i], v->active ? 1 : 0.5f);
+		}
+	}
 	if (!show)
 		return;
 	wlr_scene_rect_set_size(v->grip, v->w + 2 * BORDER + 2 * GRIP, v->h + TITLE_H + BORDER + 2 * GRIP);
@@ -521,7 +599,8 @@ static void view_decorate(struct view *v, bool redraw)
 	wlr_scene_node_set_position(&v->sides[0]->node, 0, TITLE_H);
 	wlr_scene_node_set_position(&v->sides[1]->node, BORDER + v->w, TITLE_H);
 	wlr_scene_node_set_position(&v->sides[2]->node, 0, TITLE_H + v->h);
-	if (redraw || v->title_w != v->w || v->title_scale != max_scale() || v->title_active != v->active)
+	if (redraw || v->title_w != v->w || v->title_scale != max_scale() || v->title_active != v->active ||
+			v->title_hover != (v == hovered))
 		draw_title(v);
 }
 
@@ -823,6 +902,8 @@ static void view_unmap(struct wl_listener *listener, void *data)
 		cycling = NULL;
 	if (v == last_title_view)
 		last_title_view = NULL;
+	if (v == hovered)
+		hovered = NULL;
 	v->mapped = false;
 	v->active = false;
 	menu_publish();
@@ -966,6 +1047,12 @@ static void new_toplevel(struct wl_listener *listener, void *data)
 	v->frame = wlr_scene_tree_create(view_tree);
 	v->frame->node.data = v;
 	wlr_scene_node_set_enabled(&v->frame->node, false);
+	if (!shadow_tile)
+		shadow_tile = shadow_make();
+	for (int i = 0; i < 8; i++) { /* under everything else of the window; the pointer goes through */
+		v->shadow[i] = wlr_scene_buffer_create(v->frame, shadow_tile);
+		v->shadow[i]->point_accepts_input = no_input;
+	}
 	/* An unseen margin around the frame: where the pointer takes hold to resize. */
 	v->grip = wlr_scene_rect_create(v->frame, 0, 0, clear);
 	wlr_scene_node_set_position(&v->grip->node, -GRIP, -GRIP);
@@ -1419,6 +1506,14 @@ static void pointer_moved(uint32_t time)
 	double sx, sy;
 	uint32_t edges = 0;
 	enum part part = part_at(cursor->x, cursor->y, &v, &surface, &sx, &sy, &edges);
+	struct view *over = part == PART_CLOSE || part == PART_ICONIFY || part == PART_MAX ? v : NULL, *old = hovered;
+	if (over != old) {
+		hovered = over;
+		if (old)
+			view_decorate(old, false);
+		if (over)
+			view_decorate(over, false);
+	}
 	if (part == PART_SURFACE) {
 		press_x = cursor->x - sx, press_y = cursor->y - sy;
 		wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
