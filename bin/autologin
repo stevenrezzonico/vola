@@ -5,7 +5,8 @@
 #
 # "on" makes getty on tty1 run this script in place of the login question, and the script,
 # run by getty, logs the owner of the desktop in. tty2 still asks for
-# the password. The change is for the next start: a running session stays.
+# the password. The change is for the next start: a running session stays. Only the first
+# login after a start is automatic: after Log Out the password question comes.
 # Anyone who can switch the computer on then gets the owner's session and files.
 set -eu
 
@@ -17,6 +18,10 @@ plain="tty1::respawn:/sbin/getty 38400 tty1"
 case ${1:-} in
 '' | --) # how getty runs it
 	if [ "$(id -u)" -eq 0 ] && [ "$(tty)" = /dev/tty1 ]; then
+		# Once per start: after Log Out getty runs this again, and the password question
+		# must come, or nobody could log out. /run is empty at each start.
+		[ ! -e /run/vola-autologin ] || exec login
+		: >/run/vola-autologin
 		exec login -f "$owner"
 	fi
 	echo "usage: autologin on|off|status" >&2
