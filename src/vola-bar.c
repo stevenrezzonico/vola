@@ -57,7 +57,7 @@
 
 /* Logical pixels; multiplied by the output scale when drawing. */
 enum {
-	HEIGHT = 28, CLOVER = 16, MARGIN = 14, GAP = 16, ICON_PX = 15, MAXSEG = 48,
+	HEIGHT = 28, CLOVER = 18, MARGIN = 14, GAP = 16, ICON_PX = 15, MAXSEG = 48,
 	/* the dock: icon gap, padding of the panel, room under the icons for the dot, gap to the
 	 * screen edge, and the strip above the panel where an icon's name is shown */
 	DOCK_GAP = 6, DOCK_PAD = 6, DOCK_DOT = 9, DOCK_EDGE = 6, DOCK_LABEL = 34, MAXDOCK = 32, DOCK_SEP = 13,
@@ -596,10 +596,10 @@ static void blend(uint32_t *p, const pixman_color_t *c, int cover)
 	*p = out;
 }
 
-/* Is the point in the clover with four leaves? The clover fills the square from -1 to 1
- * and is the same in every quarter turn and in every mirror. Each leaf is a heart: two
- * discs side by side, and a wedge from them to the centre. */
-static bool clover_in(double x, double y)
+/* Is the point inside the clover with four leaves? Each leaf is a heart: two discs side by
+ * side, and a wedge from them to the centre, where a disc joins the four. The clover fills
+ * the square from -1 to 1. */
+static bool clover_shape(double x, double y)
 {
 	x = fabs(x), y = fabs(y);
 	if (x > y) {
@@ -607,7 +607,24 @@ static bool clover_in(double x, double y)
 		x = y, y = t;
 	}
 	return (x - 0.22) * (x - 0.22) + (y - 0.72) * (y - 0.72) <= 0.28 * 0.28
-		|| (x <= 0.804 * y && x * x + y * y <= 0.489);
+		|| (x <= 0.805 * y && x * x + y * y <= 0.488) || x * x + y * y <= 0.36 * 0.36;
+}
+
+/* Is the point on the outline of the clover? The outline is the part of the shape that is
+ * nearer than 0.125 to its edge: one line around the four leaves, and nothing inside it. It
+ * is the same in every quarter turn and in every mirror. */
+static bool clover_in(double x, double y)
+{
+	static const double step[3][2] = {{0.125, 0}, {0.10825, 0.0625}, {0.0625, 0.10825}};
+	if (!clover_shape(x, y))
+		return false;
+	for (int i = 0; i < 3; i++) { /* twelve directions: each step in its four quarter turns */
+		double dx = step[i][0], dy = step[i][1];
+		if (!clover_shape(x + dx, y + dy) || !clover_shape(x - dy, y + dx)
+				|| !clover_shape(x - dx, y - dy) || !clover_shape(x + dy, y - dx))
+			return true;
+	}
+	return false;
 }
 
 /* The clover, size pixels wide and high, with its corner at x, y (4 x 4 samples). */
@@ -2725,7 +2742,7 @@ static void self_test(void)
 	for (double x = -1; x <= 1; x += 0.0625)
 		for (double y = -1; y <= 1; y += 0.0625)
 			assert(clover_in(x, y) == clover_in(-y, x) && clover_in(x, y) == clover_in(-x, y));
-	assert(clover_in(0, 0) && clover_in(0.22, 0.99) && !clover_in(0.5, 0.5) && !clover_in(0, 0.95));
+	assert(!clover_in(0, 0) && clover_in(0.22, 0.99) && !clover_in(0.22, 0.72) && !clover_in(0.5, 0.5) && !clover_in(0, 0.95));
 	const char *s = "aé…\u2618";
 	assert(utf8_next(&s) == 'a' && utf8_next(&s) == 0xe9 && utf8_next(&s) == 0x2026 && utf8_next(&s) == 0x2618 && !*s);
 	char buf[32];
