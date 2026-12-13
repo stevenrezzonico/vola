@@ -33,6 +33,7 @@ static const char ACCENTS[] = "Blue\tblue\nPurple\tpurple\nPink\tpink\nOrange\to
 static const char FONTS[] = "Inter\tinter\nNimbus Sans (like Helvetica)\tnimbus";
 static const char SIZES[] = "Small\tsmall\nNormal\tnormal\nLarge\tlarge";
 static const char DOCKS[] = "Small\t40\nMedium\t48\nLarge\t64";
+static const char HIDES[] = "Always in sight\toff\nHidden until the pointer is at the bottom\ton\nHidden while a window is maximized\tsmart";
 static const char DATES[] = "Sat 12 Dec\tdmy\nSat Dec 12\tmdy\n2026-12-12\tiso";
 static const char SPEEDS[] = "Slowest\t-1\nSlow\t-0.5\nNormal\t0\nFast\t0.5\nFastest\t1";
 static const char LOCKS[] = "1 minute\t60\n2 minutes\t120\n5 minutes\t300\n10 minutes\t600\n30 minutes\t1800\n1 hour\t3600";
@@ -51,7 +52,7 @@ static const struct opt opts[] = {
 	{"Appearance", "Font", "font", "inter", CHOICE, false, FONTS, THEME},
 	{"Appearance", "Text size", "size", "normal", CHOICE, false, SIZES, THEME},
 	{BAR, "Dock size", "docksize", "48", CHOICE, false, DOCKS, THEME},
-	{BAR, "Hide the dock automatically", "dockhide", "on", FLAG, false, NULL, THEME},
+	{BAR, "Dock", "dockhide", "off", CHOICE, false, HIDES, THEME},
 	{BAR, "12-hour clock", "clock", "12", FLAG, false, NULL, THEME},
 	{BAR, "Date", "date", "dmy", CHOICE, false, DATES, THEME},
 	{BAR, "Battery percentage in the bar", "batterypercent", "no", FLAG, true, NULL, THEME},

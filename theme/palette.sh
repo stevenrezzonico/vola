@@ -20,8 +20,9 @@ term_bg=$bg       # terminal background: the desktop colour when dark, white whe
 _conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola
 dock_size=48  # the dock's icons, in pixels
 case $(cat "$_conf/docksize" 2>/dev/null) in 40) dock_size=40 ;; 64) dock_size=64 ;; esac
-dock_hide=0   # 1: the dock shows only while the pointer is at the bottom edge
+dock_hide=0   # 1: the dock shows only while the pointer is at the bottom edge; 2: it hides only while a window is maximized
 [ ! -f "$_conf/dockhide" ] || dock_hide=1
+[ "$(cat "$_conf/dockhide" 2>/dev/null)" != smart ] || dock_hide=2
 pointer_speed=0   # -1 slowest to 1 fastest
 case $(cat "$_conf/pointer" 2>/dev/null) in -1) pointer_speed=-1 ;; -0.5) pointer_speed=-0.5 ;; 0.5) pointer_speed=0.5 ;; 1) pointer_speed=1 ;; esac
 if [ "$(cat "$_conf/mode" 2>/dev/null)" != dark ]; then

@@ -157,7 +157,7 @@ in the bar.
 | Drag an icon kept in the dock | Moves it to another place among the kept ones; the order is stored |
 | Middle click | A new window |
 | Right click | Menu: its windows, New Window, Keep in Dock or Remove from Dock, Hide, Quit |
-| Right click on the first icon, or beside the icons | Turn Hiding On or Off (the setting "Hide the dock automatically") |
+| Right click on the first icon, or beside the icons | Turn Hiding On or Off (the setting "Dock") |
 | The Trash, the last icon after a line | Opens the Trash in Files; its picture shows whether something is in it. Right click: Open, Empty Trash |
 
 Files is `vola-files`, a file manager of this repository laid out like the Finder: back and forward, the
@@ -190,7 +190,7 @@ in `~/.config/vola`:
 | Window shadows | on or off |
 | Font, Text size | Inter or Nimbus Sans (like Helvetica); small, normal, large |
 | Dock size | small, medium, large (icons of 40, 48, 64 pixels) |
-| Hide the dock automatically | on, off. When on, windows use the whole height and the dock slides up while the pointer is at the bottom edge of the screen, anywhere along it. Also in the menu of the dock's first icon |
+| Dock | always in sight; hidden until the pointer is at the bottom edge of the screen, anywhere along it; or hidden only while a window is maximized, so an empty desktop shows it. In the two hiding ways windows use the whole height. The first two are also in the menu of the dock's first icon |
 | 12-hour clock, Date | on or off; `Sat 12 Dec`, `Sat Dec 12`, `2026-12-12` |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
 | Lock screen, Picture | plain colour (light or dark with the mode), or a picture behind the password ring: one of Vola's five, a PNG or JPEG from `~/Pictures`, or one from anywhere through "Choose a file…" |

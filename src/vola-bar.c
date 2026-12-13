@@ -92,7 +92,7 @@ static struct {
 	/* made from the above: see-through panels (premultiplied) and the text on the accent */
 	pixman_color_t bar_bg, dock_bg, dock_edge, menu_bg, white;
 	int dock_icon;
-	bool hide; /* the dock stays out of sight until the pointer is at the bottom edge */
+	int hide; /* 1: the dock stays out of sight until the pointer is at the bottom edge; 2: only while a window is maximized */
 } cfg;
 
 struct toplevel {
@@ -1102,9 +1102,18 @@ static void draw_dock(void)
 
 /* A hiding dock comes up and goes down in about a fifth of a second. The loop wakes
  * for this only while the dock is on its way. */
+static bool dock_hides(void)
+{
+	if (cfg.hide != 2)
+		return cfg.hide;
+	for (struct toplevel *t = toplevels; t; t = t->next)
+		if (t->maximized && !t->minimized)
+			return true;
+	return false; /* an empty desktop, or small windows only: the dock is in sight */
+}
 static bool dock_sliding(void)
 {
-	return dock.surface && dock.slide != (cfg.hide && !dock.up ? dock_h() : 0);
+	return dock.surface && dock.slide != (dock_hides() && !dock.up ? dock_h() : 0);
 }
 static void dock_slide(void)
 {
@@ -1112,7 +1121,7 @@ static void dock_slide(void)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	int64_t now = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 	if (dock_sliding()) {
-		int to = cfg.hide && !dock.up ? dock_h() : 0, step = (int)((now - dock.slid) * dock_h() / 180);
+		int to = dock_hides() && !dock.up ? dock_h() : 0, step = (int)((now - dock.slid) * dock_h() / 180);
 		if (now - dock.slid > 60)
 			step = 4; /* the first step after a rest */
 		if (step < 1)
@@ -2542,7 +2551,7 @@ static void bar_create(void)
 	zwlr_layer_surface_v1_set_exclusive_zone(dock.layer, cfg.hide ? 0 : dock_panel_h() + DOCK_EDGE + 4);
 	dock.up = false;
 	dock.asked = 0;
-	dock.slide = cfg.hide ? dock_h() : 0;
+	dock.slide = dock_hides() ? dock_h() : 0;
 	if (cfg.hide && pixel_manager && viewporter) { /* the whole bottom edge calls the dock up, as wide as the screen */
 		dock.edge = wl_compositor_create_surface(compositor);
 		dock.edge_viewport = wp_viewporter_get_viewport(viewporter, dock.edge);
@@ -2925,7 +2934,7 @@ static void load_config(const char *path)
 	if (!cfg.launcher[0])
 		strcpy(cfg.launcher, "vola-apps");
 	cfg.dock_icon = atoi(cfg.dock_size);
-	cfg.hide = cfg.dock_hide[0] == '1';
+	cfg.hide = cfg.dock_hide[0] == '1' ? 1 : cfg.dock_hide[0] == '2' ? 2 : 0;
 	if (cfg.dock_icon < 32 || cfg.dock_icon > 96)
 		cfg.dock_icon = 48;
 	/* The wallpaper shows a little through the bar, more through the dock, hardly through a menu. */
