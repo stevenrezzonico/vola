@@ -104,7 +104,7 @@ Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station
 | Super+F | Fullscreen, and back |
 | Super+Tab, Super+Shift+Tab; Super+W; Super+M; Ctrl+Super+F; Super+comma; Ctrl+Super+Q; Super+Shift+3, Super+Shift+4 | The keys of a Mac, with Super for Command: next and previous window, close window, minimize, fullscreen, Settings, lock, screenshot of the screen and of a region |
 | Drag a title bar; double click on it | Move the window; maximize, and back |
-| The three buttons of a title bar | Red closes, yellow minimizes (the dock's icon brings the window back), green maximizes |
+| The three buttons of a title bar | Red closes, yellow minimizes (the dock's icon brings the window back), green maximizes; under the pointer they show ×, − and + |
 | Drag a window's edge or corner | Resize |
 | Super and drag with the left button; with the right button | Move the window from anywhere in it; resize it by the nearest corner |
 | Print | Screenshot of the screen to `~/Pictures` |
@@ -127,7 +127,8 @@ bottom, in the centre. Both are drawn by `vola-bar`, one process.
 | Wi-Fi or network | Menu of networks (connect, passphrase, disconnect, forget, Wi-Fi off and on) |
 | Volume | Mute; the wheel changes the volume; a right click opens the menu of outputs and inputs |
 
-With a menu open, move along the bar to open the next one. The other GTK 3 applications (Mousepad, Galculator, Settings)
+Windows have a soft shadow, stronger under the focused one (none when a window is maximized, takes half the
+screen or fills it). With a menu open, move along the bar to open the next one. Esc or a click beside it closes it. The other GTK 3 applications (Mousepad, Galculator, Settings)
 do not publish their menus on Wayland, so they keep the menu bar in their window and get File and Window
 in the bar.
 
@@ -137,6 +138,8 @@ in the bar.
 | Left click on an application | Start it, or bring its window forward; on the focused application: its next window |
 | Middle click | A new window |
 | Right click | Menu: its windows, New Window, Keep in Dock or Remove from Dock, Hide, Quit |
+| Right click on the first icon | Open; Turn Hiding On or Off (the setting "Hide the dock automatically") |
+| The Trash, the last icon after a line | Opens the Trash in Files; its picture shows whether something is in it. Right click: Open, Empty Trash |
 
 Files is `vola-files`, a file manager of this repository laid out like the Finder: back and forward, the
 folder's name and a search field at the top, Favourites and Locations at the left (USB sticks appear there
@@ -158,14 +161,16 @@ Settings is a window (`vola-settings`, GTK 3; Super+I, System Settings in the Vo
 subject. It runs only while it is open. A change takes effect at once, and each setting is one small file
 in `~/.config/vola`:
 
+![The Settings window: the Desktop page](docs/screenshots/66-settings.png)
+
 | Setting | Choices |
 |---|---|
 | Dark mode | on, off |
 | Accent colour | blue, purple, pink, orange, green, graphite |
-| Background | plain colour, or a PNG or JPEG from `~/Pictures` (scaled to cover the screen) |
+| Background | colours (four of them running into each other, light or dark with the mode), plain colour, or a PNG or JPEG from `~/Pictures` (scaled to cover the screen) |
 | Font, Text size | Inter or Nimbus Sans (like Helvetica); small, normal, large |
 | Dock size | small, medium, large (icons of 40, 48, 64 pixels) |
-| Hide the dock automatically | on, off. When on, windows use the whole height and the dock comes up while the pointer is at the bottom edge of the screen |
+| Hide the dock automatically | on, off. When on, windows use the whole height and the dock slides up while the pointer is at the bottom edge of the screen, anywhere along it. Also in the menu of the dock's first icon |
 | 12-hour clock, Date | on or off; `Sat 12 Dec`, `Sat Dec 12`, `2026-12-12` |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
 | Do not disturb | notifications off (critical ones, such as low battery, still show) |

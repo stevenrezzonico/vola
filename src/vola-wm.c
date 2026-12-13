@@ -1789,6 +1789,19 @@ static void key_press(struct wl_listener *listener, void *data)
 				wlr_session_change_vt(session, syms[i] - XKB_KEY_XF86Switch_VT_1 + 1);
 				handled = true;
 			}
+		/* Esc closes an open menu of the bar. The menu does not hold the keyboard (the window
+		 * it belongs to must stay the focused one), so the compositor closes it. */
+		for (int i = 0; i < n && !handled && !locked; i++)
+			if (syms[i] == XKB_KEY_Escape) {
+				struct output *o;
+				struct layer *l, *next;
+				wl_list_for_each(o, &outputs, link)
+					wl_list_for_each_safe(l, next, &o->layers[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY], link)
+						if (l->surface->surface->mapped && !strcmp(l->surface->namespace, "menu")) {
+							wlr_layer_surface_v1_destroy(l->surface);
+							handled = true;
+						}
+			}
 		for (int b = 0; b < cfg.nbinds && !handled && !locked; b++) {
 			if (cfg.binds[b].mods != mods)
 				continue;
