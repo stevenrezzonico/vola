@@ -58,7 +58,7 @@
 
 /* Logical pixels; multiplied by the output scale when drawing. */
 enum {
-	HEIGHT = 28, CLOVER = 18, MARGIN = 14, GAP = 16, ICON_PX = 15, MAXSEG = 48,
+	HEIGHT = 28, MOON = 18, MARGIN = 14, GAP = 16, ICON_PX = 15, MAXSEG = 48,
 	/* the dock: icon gap, padding of the panel, room under the icons for the dot, gap to the
 	 * screen edge, and the strip above the panel where an icon's name is shown */
 	DOCK_GAP = 6, DOCK_PAD = 6, DOCK_DOT = 9, DOCK_EDGE = 6, DOCK_LABEL = 34, MAXDOCK = 32, DOCK_SEP = 13,
@@ -68,7 +68,7 @@ enum {
 };
 
 /* Nerd Font code points, the same ones the yambar configuration used. */
-#define I_VOLA "" /* the Vola menu: no character, clover() draws it, CLOVER pixels wide */
+#define I_VOLA "" /* the Vola menu: no character, moon() draws it, MOON pixels wide */
 #define I_BLUETOOTH "\U000F00AF"
 #define I_WIFI_OFF "\U000F05AA"
 #define I_ETHERNET "\U000F0317"
@@ -602,39 +602,16 @@ static void blend(uint32_t *p, const pixman_color_t *c, int cover)
 	*p = out;
 }
 
-/* Is the point inside the clover with four leaves? Each leaf is a heart: two discs side by
- * side, and a wedge from them to the centre, where a disc joins the four. The clover fills
- * the square from -1 to 1. */
-static bool clover_shape(double x, double y)
+/* Is the point inside the moon? A disc with a round bite out of its upper right; the moon
+ * fills the square from -1 to 1. */
+static bool moon_in(double x, double y)
 {
-	x = fabs(x), y = fabs(y);
-	if (x > y) {
-		double t = x;
-		x = y, y = t;
-	}
-	return (x - 0.22) * (x - 0.22) + (y - 0.72) * (y - 0.72) <= 0.28 * 0.28
-		|| (x <= 0.805 * y && x * x + y * y <= 0.488) || x * x + y * y <= 0.36 * 0.36;
+	return (x + 0.05) * (x + 0.05) + y * y <= 0.95 * 0.95
+		&& (x - 1.0) * (x - 1.0) + (y + 0.25) * (y + 0.25) > 0.8 * 0.8;
 }
 
-/* Is the point on the outline of the clover? The outline is the part of the shape that is
- * nearer than 0.125 to its edge: one line around the four leaves, and nothing inside it. It
- * is the same in every quarter turn and in every mirror. */
-static bool clover_in(double x, double y)
-{
-	static const double step[3][2] = {{0.125, 0}, {0.10825, 0.0625}, {0.0625, 0.10825}};
-	if (!clover_shape(x, y))
-		return false;
-	for (int i = 0; i < 3; i++) { /* twelve directions: each step in its four quarter turns */
-		double dx = step[i][0], dy = step[i][1];
-		if (!clover_shape(x + dx, y + dy) || !clover_shape(x - dy, y + dx)
-				|| !clover_shape(x - dx, y - dy) || !clover_shape(x + dy, y - dx))
-			return true;
-	}
-	return false;
-}
-
-/* The clover, size pixels wide and high, with its corner at x, y (4 x 4 samples). */
-static void clover(struct buffer *b, int x, int y, int size, const pixman_color_t *c)
+/* The moon, size pixels wide and high, with its corner at x, y (4 x 4 samples). */
+static void moon(struct buffer *b, int x, int y, int size, const pixman_color_t *c)
 {
 	if (x < 0 || y < 0 || x + size > b->w || y + size > b->h)
 		return;
@@ -643,7 +620,7 @@ static void clover(struct buffer *b, int x, int y, int size, const pixman_color_
 		for (int px = 0; px < size; px++) {
 			int inside = 0;
 			for (int k = 0; k < 16; k++)
-				inside += clover_in((8 * px + 2 * (k & 3) + 1) / (4.0 * size) - 1,
+				inside += moon_in((8 * px + 2 * (k & 3) + 1) / (4.0 * size) - 1,
 					(8 * py + 2 * (k >> 2) + 1) / (4.0 * size) - 1);
 			if (inside)
 				blend(&pixels[(y + py) * b->w + x + px], c, inside);
@@ -1290,7 +1267,7 @@ static void draw_bar(void)
 	int left = build();
 	int widths[MAXSEG], right_width = 0;
 	for (int i = 0; i < nseg; i++) {
-		widths[i] = i ? text_width(font_of(&segs[i]), segs[i].text) : CLOVER * s;
+		widths[i] = i ? text_width(font_of(&segs[i]), segs[i].text) : MOON * s;
 		if (i >= left)
 			right_width += widths[i] + (i < nseg - 1 ? segs[i].gap * s : 0);
 	}
@@ -1324,7 +1301,7 @@ static void draw_bar(void)
 	for (int i = 0; i < nseg; i++)
 		if (segs[i].x1 >= 0)
 			draw_text(b->pix, font_of(&segs[i]), segs[i].x0, 0, h, segs[i].text, segs[i].colour);
-	clover(b, segs[0].x0, (h - CLOVER * s) / 2, CLOVER * s, segs[0].colour);
+	moon(b, segs[0].x0, (h - MOON * s) / 2, MOON * s, segs[0].colour);
 
 	/* For tests: where each item is, in logical pixels, so a script can point at it. */
 	const char *dump = getenv("VOLA_BAR_DUMP");
@@ -2961,10 +2938,8 @@ static void load_config(const char *path)
 
 static void self_test(void)
 {
-	for (double x = -1; x <= 1; x += 0.0625)
-		for (double y = -1; y <= 1; y += 0.0625)
-			assert(clover_in(x, y) == clover_in(-y, x) && clover_in(x, y) == clover_in(-x, y));
-	assert(!clover_in(0, 0) && clover_in(0.22, 0.99) && !clover_in(0.22, 0.72) && !clover_in(0.5, 0.5) && !clover_in(0, 0.95));
+	/* the moon: full at the left and the centre, bitten at the upper right, empty in the corners */
+	assert(moon_in(0, 0) && moon_in(-0.9, 0) && moon_in(0, 0.9) && !moon_in(0.7, -0.25) && !moon_in(0.9, 0.9));
 	const char *s = "aé…\u2618";
 	assert(utf8_next(&s) == 'a' && utf8_next(&s) == 0xe9 && utf8_next(&s) == 0x2026 && utf8_next(&s) == 0x2618 && !*s);
 	char buf[32];

@@ -9,6 +9,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# The lock screen starts with the Night picture; "Plain colour" in Settings writes "none" here.
+mkdir -p "$HOME/.config/vola"
+[ -e "$HOME/.config/vola/lockimage" ] || echo "$here/wallpapers/Night.png" >"$HOME/.config/vola/lockimage"
 sh "$here/theme/render.sh" "$tmp"
 
 # Settings changes something every few seconds: its backups share one directory, which

@@ -63,7 +63,8 @@ static const struct opt opts[] = {
 	{LOCK, "Lock after", "lock", "300", CHOICE, false, LOCKS, IDLE},
 	{LOCK, "Screen off", "screenoff", "30", CHOICE, false, OFFS, IDLE},
 	{"About", "Look for updates at login", "updatecheck", "no", FLAG, true, NULL, NONE}, /* bin/vola-update */
-	{LOCK, "Picture", "lockimage", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures */
+	/* "unset" is never chosen, so the file always stays: without one user.sh sets Night. */
+	{LOCK, "Picture", "lockimage", "unset", CHOICE, false, NULL, THEME},
 };
 static const char *const pages[] = {"Appearance", BAR, "Displays", LOCK, MOUSE, "Sound", "Network", "About"};
 

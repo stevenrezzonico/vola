@@ -37,7 +37,8 @@ def ridge(x, base, waves):
 
 
 def layered(sky, layers, sun=None):
-    """A sky and lines of hills in front of each other, each with its own colours."""
+    """A sky and lines of hills in front of each other, each with its own colours.
+    sun: (x, y, radius, colour, glow, reach of the glow[, bite])."""
     lines = [[ridge(x, base, waves) for x in range(W)] for base, waves, _, _ in layers]
     rows = []
     for y in range(H):
@@ -47,7 +48,12 @@ def layered(sky, layers, sun=None):
             c = back
             if sun:
                 d = math.hypot(x - sun[0], y - sun[1])
-                c = mix(sun[3], c, (d - sun[2]) / 2 + 0.5) if d < sun[2] + 1 else mix(c, sun[3], sun[4] * math.exp(-d / sun[5]))
+                c = mix(c, sun[3], sun[4] * math.exp(-max(d, sun[2]) / sun[5]))  # its glow
+                disc = sun[2] - d + 0.5
+                if disc > 0 and len(sun) > 6:  # a round bite: (x, y, radius) in radii of the disc
+                    bx, by, br = (v * sun[2] for v in sun[6])
+                    disc = min(disc, math.hypot(x - sun[0] - bx, y - sun[1] - by) - br + 0.5)
+                c = mix(c, sun[3], disc)
             for line, (_, _, top, bottom) in zip(lines, layers):
                 cover = y - line[x] + 0.5  # one pixel of soft edge
                 if cover > 0:
@@ -103,13 +109,13 @@ PICTURES = {
          (850, [(640, 60, 5.4), (260, 16, 1.5)], rgb("#cf6f4c"), rgb("#da855d")),
          (960, [(720, 44, 2.0), (300, 12, 4.2)], rgb("#a9503f"), rgb("#bb644b"))],
         sun=(1380, 330, 88, rgb("#fff3d6"), 0.5, 420)),
-    # Night hills and a moon: dark, for a lock screen or the dark mode.
+    # Night hills and the moon of the Vola menu (moon_in() in src/vola-bar.c): the default lock screen.
     "Night": lambda: layered(
         [(0, rgb("#0b1026")), (0.65, rgb("#23284f")), (1, rgb("#3a3566"))],
         [(700, [(330, 60, 1.2), (110, 26, 0.3), (45, 9, 2.0)], rgb("#1d2247"), rgb("#232850")),
          (820, [(400, 64, 3.9), (150, 24, 1.4)], rgb("#141833"), rgb("#191e3d")),
          (950, [(520, 46, 0.6), (200, 16, 2.8)], rgb("#0a0d1f"), rgb("#0e1228"))],
-        sun=(480, 260, 54, rgb("#f4f1e4"), 0.35, 260)),
+        sun=(480, 260, 60, rgb("#f4f1e4"), 0.35, 260, (1.105, -0.263, 0.842))),
     # Soft lights, cool.
     "Glow": lambda: glows(
         [(0, rgb("#dfe9fb")), (1, rgb("#f3e9f7"))],
