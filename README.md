@@ -13,7 +13,7 @@ Differences from the design document are in [docs/DECISIONS.md](docs/DECISIONS.m
 
 | | |
 |---|---|
-| ![Application grid](docs/screenshots/38-apps.png) Application grid | ![Settings window](docs/screenshots/50-settings.png) Settings |
+| ![Application grid with its search field](docs/screenshots/38-apps.png) Application grid | ![The Settings window: the Screen page](docs/screenshots/50-settings.png) Settings |
 | ![Dark mode, with the menu of a dock icon](docs/screenshots/61-macos-dark.png) Dark mode, and a dock icon's menu | ![Launcher](docs/screenshots/31-start-menu.png) Launcher |
 | ![The file manager, with its File menu open in the menu bar](docs/screenshots/64-files-menu.png) Files: its menus are in the menu bar | ![Firefox's File menu in the menu bar](docs/screenshots/62-menu-firefox.png) Firefox's menus in the menu bar |
 | ![Green accent colour](docs/screenshots/34-accent-green.png) Accent colour, one of six | ![Background picker over a picture background](docs/screenshots/35-background.png) Background picture |
