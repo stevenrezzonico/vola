@@ -345,9 +345,9 @@ acpid bluetoothd crond dbus-daemonx2 dbus-run-sessio getty init iwd login ntpd p
 - **Not checked** (needs a person at the laptop): the list under "Manual checklist" below, the touch
   screen, sound from the speaker, the keyboard and touchpad inside the desktop.
 - **Open: two starts stopped at "Waiting for uevents to be processed".** It happened on two starts in a
-  row, in the step where udev loads the drivers. The cause was not found. Six later starts passed, but
-  each of them ran a test service before udev that remounts `/`, so they do not show that the plain
-  setup is safe. The way out that worked: boot the Alpine installer stick, `mount` the disk on `/mnt`,
+  row, in the step where udev loads the drivers. The cause was not found. Ten later starts passed, four of
+  them in the plain setup and three with automatic login on, as in the two that stopped. The way out
+  that worked: boot the Alpine installer stick, `mount` the disk on `/mnt`,
   and in `/mnt/etc/runlevels/sysinit` remove `udev`, `udev-trigger` and `udev-settle` and link
   `/etc/init.d/mdev` and `/etc/init.d/hwdrivers` there. The computer then starts to a console with
   Wi-Fi; the desktop does not start in that state.
