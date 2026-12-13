@@ -4,7 +4,6 @@
 imv                 # image viewer
 mpv                 # video and audio player
 mpv-mpris           # lets the media keys reach mpv
-pcmanfm             # graphical file manager
 galculator          # calculator
 mousepad            # text editor (graphical)
 micro               # text editor (terminal)

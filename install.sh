@@ -114,7 +114,7 @@ done
 # The compositor, the bar and the application grid are C programs of our own (src/).
 # They are compiled here, and the compiler removed again.
 compile=
-for p in vola-bar vola-apps vola-wm vola-settings; do
+for p in vola-bar vola-apps vola-wm vola-settings vola-files; do
 	if [ -f "/usr/local/bin/$p" ] && [ ! "$here/src/$p.c" -nt "/usr/local/bin/$p" ]; then
 		: # compiled by an earlier run, source unchanged
 	else

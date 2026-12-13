@@ -20,6 +20,8 @@ term_bg=$bg       # terminal background: the desktop colour when dark, white whe
 _conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola
 dock_size=48  # the dock's icons, in pixels
 case $(cat "$_conf/docksize" 2>/dev/null) in 40) dock_size=40 ;; 64) dock_size=64 ;; esac
+dock_hide=0   # 1: the dock shows only while the pointer is at the bottom edge
+[ ! -f "$_conf/dockhide" ] || dock_hide=1
 pointer_speed=0   # -1 slowest to 1 fastest
 case $(cat "$_conf/pointer" 2>/dev/null) in -1) pointer_speed=-1 ;; -0.5) pointer_speed=-0.5 ;; 0.5) pointer_speed=0.5 ;; 1) pointer_speed=1 ;; esac
 if [ "$(cat "$_conf/mode" 2>/dev/null)" != dark ]; then
@@ -104,7 +106,7 @@ br_magenta=$(mix $magenta $text 30)
 br_cyan=$(mix $cyan $text 30)
 
 # Every name a template may use as @name@.
-tokens="bg surface border text muted accent ok warn critical on_accent gtk_dark term_bg dock_size pointer_speed
+tokens="bg surface border text muted accent ok warn critical on_accent gtk_dark term_bg dock_size dock_hide pointer_speed
 	font_ui font_ui_size font_mono font_mono_size font_icons icon_theme radius pad
 	clock_time clock_date touchpad_tap touchpad_natural mako_hide
 	dim magenta cyan br_red br_green br_yellow br_blue br_magenta br_cyan"

@@ -15,7 +15,7 @@ Differences from the design document are in [docs/DECISIONS.md](docs/DECISIONS.m
 |---|---|
 | ![Application grid](docs/screenshots/38-apps.png) Application grid | ![Settings window](docs/screenshots/50-settings.png) Settings |
 | ![Dark mode, with the menu of a dock icon](docs/screenshots/61-macos-dark.png) Dark mode, and a dock icon's menu | ![Launcher](docs/screenshots/31-start-menu.png) Launcher |
-| ![Application icons in the file manager](docs/screenshots/36-icons.png) WhiteSur icons | ![Firefox's File menu in the menu bar](docs/screenshots/62-menu-firefox.png) Firefox's menus in the menu bar |
+| ![The file manager, with its File menu open in the menu bar](docs/screenshots/64-files-menu.png) Files: its menus are in the menu bar | ![Firefox's File menu in the menu bar](docs/screenshots/62-menu-firefox.png) Firefox's menus in the menu bar |
 | ![Green accent colour](docs/screenshots/34-accent-green.png) Accent colour, one of six | ![Background picker over a picture background](docs/screenshots/35-background.png) Background picture |
 
 More in [docs/screenshots](docs/screenshots).
@@ -93,7 +93,7 @@ Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station
 | The first icon of the dock | Every application as a grid of icons over the whole screen. Click one to start it; click beside them or press Esc to close. Arrows and Enter work too; the wheel or Page Down shows the next page |
 | Right click on the desktop | Menu: applications, web, files, terminal, settings, lock, suspend, log out, restart, power off |
 | Super+Return | Terminal (foot) |
-| Super+E | Files (pcmanfm) |
+| Super+E | Files (`vola-files`) |
 | Super+I | Settings |
 | Super+Q | Close window |
 | Super+L | Lock (the screen blinks off for a second, see DECISIONS.md) |
@@ -119,14 +119,14 @@ bottom, in the centre. Both are drawn by `vola-bar`, one process.
 
 | Menu bar | Click |
 |---|---|
-| The Vola menu (the grid at the far left) | About This Computer, System Settings, Applications, Lock Screen, Sleep, Restart, Shut Down, Log Out |
+| The Vola menu (the clover at the far left) | About This Computer, System Settings, Applications, Lock Screen, Sleep, Restart, Shut Down, Log Out |
 | The application's name | New Window, Hide, Quit |
-| The menus after it | The application's own menus if it publishes them (Firefox does: File, Edit, View, History, Bookmarks, Tools, Help, with their submenus). For the others: File (New Window, Close Window) and Window (Minimize, Zoom, the list of windows) |
+| The menus after it | The application's own menus if it publishes them (Files does, and Firefox: File, Edit, View, History, Bookmarks, Tools, Help, with their submenus). For the others: File (New Window, Close Window) and Window (Minimize, Zoom, the list of windows) |
 | Bluetooth | Menu of devices (connect, disconnect, pair, power) |
 | Wi-Fi or network | Menu of networks (connect, passphrase, disconnect, forget, Wi-Fi off and on) |
 | Volume | Mute; the wheel changes the volume; a right click opens the menu of outputs and inputs |
 
-With a menu open, move along the bar to open the next one. GTK 3 applications (Files, Mousepad, Settings)
+With a menu open, move along the bar to open the next one. The other GTK 3 applications (Mousepad, Galculator, Settings)
 do not publish their menus on Wayland, so they keep the menu bar in their window and get File and Window
 in the bar.
 
@@ -136,6 +136,14 @@ in the bar.
 | Left click on an application | Start it, or bring its window forward; on the focused application: its next window |
 | Middle click | A new window |
 | Right click | Menu: its windows, New Window, Keep in Dock or Remove from Dock, Hide, Quit |
+
+Files is `vola-files`, a file manager of this repository laid out like the Finder: back and forward, the
+folder's name and a search field at the top, Favourites and Locations at the left (USB sticks appear there
+with an eject button), the folder's icons in the middle. Its menus, File, Edit, View and Go, are in the menu
+bar. It copies and moves in the background, asks before it replaces a file, and deletes by moving to the
+Trash (`~/.local/share/Trash`; Empty Trash is in the File menu). It runs only while a window is open.
+
+![The file manager in dark mode](docs/screenshots/65-files-dark.png)
 
 A dot under an icon marks a running application; the name shows over the icon under the pointer. Running
 applications that are not kept in the dock are added at its right while they run. The kept ones are listed
@@ -156,6 +164,7 @@ in `~/.config/vola`:
 | Background | plain colour, or a PNG or JPEG from `~/Pictures` (scaled to cover the screen) |
 | Font, Text size | Inter or Nimbus Sans (like Helvetica); small, normal, large |
 | Dock size | small, medium, large (icons of 40, 48, 64 pixels) |
+| Hide the dock automatically | on, off. When on, windows use the whole height and the dock comes up while the pointer is at the bottom edge of the screen |
 | 12-hour clock, Date | on or off; `Sat 12 Dec`, `Sat Dec 12`, `2026-12-12` |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
 | Do not disturb | notifications off (critical ones, such as low battery, still show) |
@@ -206,7 +215,7 @@ theme/palette.sh     the palette and fonts: the only place a colour is written
 theme/render.sh      renders home/ templates and the window buttons from the palette
 bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, launcher, appimage-sync, measure.sh, verify.sh
 icons/whitesur.sh    fetches and packs the WhiteSur icon theme (see Icons)
-src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus and the desktop background, one C program; vola-settings.c: the Settings window (GTK 3); vola-apps.c: the application grid; build.sh compiles them
+src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus and the desktop background, one C program; vola-settings.c: the Settings window (GTK 3); vola-files.c: the file manager (GTK 3); vola-apps.c: the application grid; build.sh compiles them
 test.sh              self-checks that need no Alpine system
 vm/                  the QEMU test VM (see below)
 docs/DECISIONS.md    deviations from the design and their reasons

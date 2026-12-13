@@ -66,7 +66,7 @@ enum {
 };
 
 /* Nerd Font code points, the same ones the yambar configuration used. */
-#define I_VOLA "\U000F003B"
+#define I_VOLA "\U000F0816" /* a clover (Trifolium), from the Material Design set of the Nerd Font */
 #define I_BLUETOOTH "\U000F00AF"
 #define I_WIFI_OFF "\U000F05AA"
 #define I_ETHERNET "\U000F0317"
@@ -83,13 +83,14 @@ static const char *const battery_icons[] = {
 
 static struct {
 	char font[64], icons[64], wifi[32], battery[32], launcher[160];
-	char font_size[8], date[32], time[32], dock_size[8];
+	char font_size[8], date[32], time[32], dock_size[8], dock_hide[8];
 	char wallpaper[512]; /* a picture's path, from the file "wallpaper" beside bar.conf; or empty */
 	char dir[512]; /* where bar.conf is: the dock's list is beside it */
 	pixman_color_t bg, surface, border, text, muted, accent, warn, critical;
 	/* made from the above: see-through panels (premultiplied) and the text on the accent */
 	pixman_color_t bar_bg, dock_bg, dock_edge, menu_bg, white;
 	int dock_icon;
+	bool hide; /* the dock stays out of sight until the pointer is at the bottom edge */
 } cfg;
 
 struct toplevel {
@@ -202,6 +203,7 @@ static struct {
 	int width, asked; /* logical: what the compositor gave, what was asked for */
 	int hover; /* index into shown[], -1 for none */
 	bool dirty;
+	bool up; /* a hiding dock: shown now */
 	struct app apps[MAXDOCK];
 	int napps;
 	int shown[MAXDOCK], nshown; /* indices into apps[], in the dock's order */
@@ -839,7 +841,7 @@ static const char *app_name(const struct toplevel *w)
  * Without the file, a first set. The grid of all applications is always the first icon. */
 static void pins_load(void)
 {
-	static const char *const first[] = {"pcmanfm", "firefox", "foot", "org.xfce.mousepad", "vola-settings"};
+	static const char *const first[] = {"vola-files", "firefox", "foot", "org.xfce.mousepad", "vola-settings"};
 	char path[600], line[128], ids[1024] = "vola-apps";
 	struct app *a = app_add("vola-apps");
 	if (a)
@@ -849,6 +851,8 @@ static void pins_load(void)
 	for (size_t i = 0; f ? fgets(line, sizeof line, f) != NULL : i < sizeof first / sizeof first[0]; i++) {
 		if (f)
 			line[strcspn(line, "\n")] = 0;
+		if (!strcmp(line, "pcmanfm")) /* the file manager up to 13 December 2026 */
+			strcpy(line, "vola-files");
 		else
 			strcpy(line, first[i]);
 		if (!plain_name(line) || app_find(line) || !(a = app_add(line)))
@@ -940,6 +944,15 @@ static void draw_dock(void)
 	if (!b)
 		return; /* stays dirty; drawn when a buffer comes back */
 	fill(b, PIXMAN_OP_SRC, 0, 0, w, h, &(pixman_color_t){0, 0, 0, 0});
+	if (cfg.hide && !dock.up) { /* out of sight: a strip at the screen's edge waits for the pointer */
+		struct wl_region *edge = wl_compositor_create_region(compositor);
+		wl_region_add(edge, 0, dock_h() - 2, dock.width, 2);
+		wl_surface_set_input_region(dock.surface, edge);
+		wl_region_destroy(edge);
+		show_buffer(dock.surface, b, s);
+		dock.dirty = false;
+		return;
+	}
 	int px = DOCK_SIDE * s, py = DOCK_LABEL * s, pw = w - 2 * DOCK_SIDE * s, ph = dock_panel_h() * s;
 	rounded(b, px, py, pw, ph, 16 * s, &cfg.dock_edge);
 	rounded(b, px + s, py + s, pw - 2 * s, ph - 2 * s, 15 * s, &cfg.dock_bg);
@@ -1460,7 +1473,7 @@ static void menu_fill(int title, struct level *l)
 		menu_tell(titles[title - 2].id, false);
 		l->n = layout_fetch(titles[title - 2].id, l->items);
 	} else if (!w) { /* the desktop: its name's menu and File are the same */
-		item_run(l, "New Files Window", "pcmanfm");
+		item_run(l, "New Files Window", "vola-files");
 		item_run(l, "New Terminal Window", "foot");
 	} else if (title == 1) {
 		it = item_add(l, "New Window", ACT_NEW);
@@ -1880,7 +1893,7 @@ static void click_bar(uint32_t button)
 static void click_dock(uint32_t button)
 {
 	int i = dock_at(pointer_x, pointer_y);
-	if (i < 0)
+	if (i < 0 || (cfg.hide && !dock.up))
 		return;
 	struct app *a = &dock.apps[dock.shown[i]];
 	struct toplevel *w = window_of(a->id);
@@ -1906,7 +1919,13 @@ static void pointer_moved(void)
 	int now = pointer_surface == bar.surface && bar.surface ? group_at(pointer_x * scale()) : -1;
 	if (now != bar.hover)
 		dirty = true;
-	now = pointer_surface == dock.surface && dock.surface ? dock_at(pointer_x, pointer_y) : -1;
+	/* A hiding dock is up while the pointer is on it, and while its menu is open. */
+	bool up = dock.surface && (pointer_surface == dock.surface || (menu.open && menu.title < 0));
+	if (cfg.hide && up != dock.up) {
+		dock.up = up;
+		dock.dirty = true;
+	}
+	now = pointer_surface == dock.surface && dock.surface && (dock.up || !cfg.hide) ? dock_at(pointer_x, pointer_y) : -1;
 	if (now != dock.hover) {
 		dock.hover = now;
 		dock.dirty = true;
@@ -2147,7 +2166,8 @@ static void bar_create(void)
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "dock");
 	zwlr_layer_surface_v1_add_listener(dock.layer, &dock_listener, NULL);
 	zwlr_layer_surface_v1_set_anchor(dock.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
-	zwlr_layer_surface_v1_set_exclusive_zone(dock.layer, dock_panel_h() + DOCK_EDGE + 4);
+	zwlr_layer_surface_v1_set_exclusive_zone(dock.layer, cfg.hide ? 0 : dock_panel_h() + DOCK_EDGE + 4);
+	dock.up = false;
 	dock.asked = 0;
 	if (!dock.napps)
 		pins_load();
@@ -2436,6 +2456,7 @@ static void load_config(const char *path)
 		{"battery", cfg.battery, sizeof cfg.battery, NULL},
 		{"launcher", cfg.launcher, sizeof cfg.launcher, NULL},
 		{"dock_size", cfg.dock_size, sizeof cfg.dock_size, NULL},
+		{"dock_hide", cfg.dock_hide, sizeof cfg.dock_hide, NULL},
 		{"bg", NULL, 0, &cfg.bg}, {"surface", NULL, 0, &cfg.surface}, {"text", NULL, 0, &cfg.text},
 		{"muted", NULL, 0, &cfg.muted}, {"accent", NULL, 0, &cfg.accent},
 		{"warn", NULL, 0, &cfg.warn}, {"critical", NULL, 0, &cfg.critical},
@@ -2479,6 +2500,7 @@ static void load_config(const char *path)
 	if (!cfg.launcher[0])
 		strcpy(cfg.launcher, "vola-apps");
 	cfg.dock_icon = atoi(cfg.dock_size);
+	cfg.hide = cfg.dock_hide[0] == '1';
 	if (cfg.dock_icon < 32 || cfg.dock_icon > 96)
 		cfg.dock_icon = 48;
 	/* The wallpaper shows a little through the bar, more through the dock, hardly through a menu. */
@@ -2492,7 +2514,7 @@ static void load_config(const char *path)
 static void self_test(void)
 {
 	const char *s = "aé…" I_VOLA;
-	assert(utf8_next(&s) == 'a' && utf8_next(&s) == 0xe9 && utf8_next(&s) == 0x2026 && utf8_next(&s) == 0xF003B && !*s);
+	assert(utf8_next(&s) == 'a' && utf8_next(&s) == 0xe9 && utf8_next(&s) == 0x2026 && utf8_next(&s) == 0xF0816 && !*s);
 	char buf[32];
 	truncate_chars(buf, sizeof buf, "été indien", 3);
 	assert(!strcmp(buf, "été…"));

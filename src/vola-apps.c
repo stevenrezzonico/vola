@@ -686,9 +686,9 @@ static void load_config(const char *path)
 static void self_test(void)
 {
 	struct app a;
-	char exec[] = "pcmanfm %U", two[] = "mpv --player-operation-mode=pseudo-gui -- %U", none[] = "foot";
+	char exec[] = "vola-files %U", two[] = "mpv --player-operation-mode=pseudo-gui -- %U", none[] = "foot";
 	strip_codes(exec), strip_codes(two), strip_codes(none);
-	assert(!strcmp(exec, "pcmanfm") && !strcmp(two, "mpv --player-operation-mode=pseudo-gui --") && !strcmp(none, "foot"));
+	assert(!strcmp(exec, "vola-files") && !strcmp(two, "mpv --player-operation-mode=pseudo-gui --") && !strcmp(none, "foot"));
 	char line[] = "Web & Mail\tweb --new\tfirefox\n", bare[] = "Top\tfoot htop\t\n", bad[] = "Nothing\t\t\n";
 	assert(parse_line(line, &a) && !strcmp(a.name, "Web & Mail") && !strcmp(a.cmd, "web --new") && !strcmp(a.icon, "firefox"));
 	assert(parse_line(bare, &a) && !strcmp(a.cmd, "foot htop") && !a.icon[0]);

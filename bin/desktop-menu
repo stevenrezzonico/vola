@@ -18,7 +18,7 @@ choice=$(printf '%s\n' Applications Web Files Terminal Settings Lock Suspend "Lo
 case $choice in
 Applications) exec launcher ;;
 Web) exec firefox ;;
-Files) exec pcmanfm ;;
+Files) exec vola-files ;;
 Terminal) exec foot ;;
 Settings) exec vola-settings ;;
 # The same command as Super+L in wm.conf.

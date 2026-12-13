@@ -48,6 +48,7 @@ static const struct opt opts[] = {
 	{"Appearance", "Font", "font", "inter", CHOICE, false, FONTS, THEME},
 	{"Appearance", "Text size", "size", "normal", CHOICE, false, SIZES, THEME},
 	{"Desktop", "Dock size", "docksize", "48", CHOICE, false, DOCKS, THEME},
+	{"Desktop", "Hide the dock automatically", "dockhide", "on", FLAG, false, NULL, THEME},
 	{"Desktop", "12-hour clock", "clock", "12", FLAG, false, NULL, THEME},
 	{"Desktop", "Date", "date", "dmy", CHOICE, false, DATES, THEME},
 	{"Desktop", "Do not disturb", "dnd", "on", FLAG, false, NULL, THEME},

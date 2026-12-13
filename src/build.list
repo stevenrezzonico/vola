@@ -15,3 +15,4 @@ wayland-protocols
 wlr-protocols
 gtk+3.0-dev          # vola-settings
 dbus-dev             # vola-bar: an application's menu
+libdbusmenu-glib-dev # vola-files: its menus, for the bar
