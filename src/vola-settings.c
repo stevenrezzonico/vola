@@ -45,12 +45,14 @@ static const struct opt opts[] = {
 	{"Appearance", "Dark mode", "mode", "dark", FLAG, false, NULL, THEME},
 	{"Appearance", "Accent colour", "accent", "blue", CHOICE, false, ACCENTS, THEME},
 	{"Appearance", "Background", "wallpaper", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures */
+	{"Appearance", "Window shadows", "shadows", "no", FLAG, true, NULL, THEME},
 	{"Appearance", "Font", "font", "inter", CHOICE, false, FONTS, THEME},
 	{"Appearance", "Text size", "size", "normal", CHOICE, false, SIZES, THEME},
 	{"Desktop", "Dock size", "docksize", "48", CHOICE, false, DOCKS, THEME},
 	{"Desktop", "Hide the dock automatically", "dockhide", "on", FLAG, false, NULL, THEME},
 	{"Desktop", "12-hour clock", "clock", "12", FLAG, false, NULL, THEME},
 	{"Desktop", "Date", "date", "dmy", CHOICE, false, DATES, THEME},
+	{"Desktop", "Battery percentage in the bar", "batterypercent", "no", FLAG, true, NULL, THEME},
 	{"Desktop", "Do not disturb", "dnd", "on", FLAG, false, NULL, THEME},
 	{MOUSE, "Pointer speed", "pointer", "0", CHOICE, false, SPEEDS, THEME},
 	{MOUSE, "Tap to click", "tap", "no", FLAG, true, NULL, THEME},
@@ -58,6 +60,7 @@ static const struct opt opts[] = {
 	{MOUSE, "Keyboard layout", "layout", "default", CHOICE, false, LAYOUTS, THEME},
 	{"Screen", "Lock after", "lock", "300", CHOICE, false, LOCKS, IDLE},
 	{"Screen", "Screen off", "screenoff", "30", CHOICE, false, OFFS, IDLE},
+	{"Screen", "Lock screen", "lockimage", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures */
 };
 static const char *const pages[] = {"Appearance", "Desktop", MOUSE, "Screen", "Sound", "Network", "About"};
 
@@ -265,7 +268,8 @@ static void add_option(GtkWidget *page, const struct opt *o)
 	const char *choices = o->choices;
 	if (!choices) {
 		char *dir = g_build_filename(g_get_home_dir(), "Pictures", NULL);
-		pictures = g_string_new("Colours\tnone\nPlain colour\tplain");
+		/* The desktop draws its colours itself; the lock screen has one colour or a picture. */
+		pictures = g_string_new(strcmp(o->file, "lockimage") ? "Colours\tnone\nPlain colour\tplain" : "Plain colour\tnone");
 		add_pictures(pictures, dir, 1);
 		g_free(dir);
 		choices = pictures->str;

@@ -26,6 +26,14 @@ find . -type f | while read -r f; do
 	sed "$script" "$f" >"$dest/$f"
 done
 
+# "Lock screen" in Settings: a picture behind the lock, when the file is there. Not a path with
+# a colon: swaylock reads what stands before one as the name of a screen.
+_lock=$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/vola/lockimage" 2>/dev/null) || true
+case $_lock in
+*:*) ;;
+/*) [ ! -r "$_lock" ] || printf 'image=%s\nscaling=fill\n' "$_lock" >>"$dest/.config/swaylock/config" ;;
+esac
+
 # Lower-case only: wpctl's @DEFAULT_AUDIO_SINK@ is not a token.
 if grep -rn '@[a-z][a-z0-9_]*@' "$dest"; then
 	echo "render.sh: unknown token above" >&2

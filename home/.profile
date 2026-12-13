@@ -13,6 +13,9 @@ if [ "$(tty)" = /dev/tty1 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && command -v vola-
 	set +a
 	exec dbus-run-session vola-wm -s "sh $HOME/.config/vola/autostart" -e "sh $HOME/.config/vola/shutdown"
 fi
-# Any other console. This was /etc/motd, which root saw too.
-echo "Vola. The desktop starts when you log in on the first console."
-echo "Super+Space opens the launcher; a right click on the desktop opens the menu."
+# Any other console, for a person at it (not "su -l NAME -c COMMAND"). This was /etc/motd,
+# which root saw too.
+if [ -t 0 ] && [ -t 1 ]; then
+	echo "Vola. The desktop starts when you log in on the first console."
+	echo "Super+Space opens the launcher; a right click on the desktop opens the menu."
+fi

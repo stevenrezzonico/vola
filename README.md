@@ -173,11 +173,14 @@ in `~/.config/vola`:
 | Dark mode | on, off |
 | Accent colour | blue, purple, pink, orange, green, graphite |
 | Background | colours (four of them running into each other, light or dark with the mode), plain colour, or a PNG or JPEG from `~/Pictures` (scaled to cover the screen) |
+| Window shadows | on or off |
 | Font, Text size | Inter or Nimbus Sans (like Helvetica); small, normal, large |
 | Dock size | small, medium, large (icons of 40, 48, 64 pixels) |
 | Hide the dock automatically | on, off. When on, windows use the whole height and the dock slides up while the pointer is at the bottom edge of the screen, anywhere along it. Also in the menu of the dock's first icon |
 | 12-hour clock, Date | on or off; `Sat 12 Dec`, `Sat Dec 12`, `2026-12-12` |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
+| Lock screen | plain colour (light or dark with the mode), or a PNG or JPEG from `~/Pictures` behind the password ring |
+| Battery percentage in the bar | on: the charge as a number beside the battery; off: the battery alone |
 | Do not disturb | notifications off (critical ones, such as low battery, still show) |
 | Pointer speed | five steps |
 | Tap to click, Natural scrolling | each on or off |

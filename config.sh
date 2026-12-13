@@ -19,10 +19,14 @@ wifi_if=wlan0
 for _d in /sys/class/net/*/wireless; do
 	[ -d "$_d" ] && { _d=${_d%/wireless}; wifi_if=${_d##*/}; break; }
 done
-# Battery: the first one under /sys/class/power_supply.
+# Battery: the first power supply of the type "Battery" that belongs to the computer. Not by
+# name: a laptop's was "axp288_fuel_gauge". A mouse's or a headset's says "Device" in "scope".
 battery=BAT0
-for _d in /sys/class/power_supply/BAT*; do
-	[ -d "$_d" ] && { battery=${_d##*/}; break; }
+for _d in "${VOLA_POWER:-/sys/class/power_supply}"/*; do
+	[ "$(cat "$_d/type" 2>/dev/null)" = Battery ] || continue
+	[ "$(cat "$_d/scope" 2>/dev/null)" != Device ] || continue
+	battery=${_d##*/}
+	break
 done
 unset _d
 

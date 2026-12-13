@@ -84,7 +84,7 @@ static const char *const battery_icons[] = {
 
 static struct {
 	char font[64], icons[64], wifi[32], battery[32], launcher[160];
-	char font_size[8], date[32], time[32], dock_size[8], dock_hide[8];
+	char font_size[8], date[32], time[32], dock_size[8], dock_hide[8], battery_percent[8];
 	char wallpaper[512]; /* a picture's path, from the file "wallpaper" beside bar.conf; or empty */
 	char dir[512]; /* where bar.conf is: the dock's list is beside it */
 	pixman_color_t bg, surface, border, text, muted, accent, warn, critical;
@@ -1174,7 +1174,8 @@ static int build(void)
 	group++;
 	if (battery >= 0) {
 		snprintf(buf, sizeof buf, "%d%%", battery);
-		add(buf, 0, battery <= 10 ? &cfg.critical : battery <= 20 ? &cfg.warn : &cfg.text, 5);
+		if (cfg.battery_percent[0] != '0') /* the "Battery percentage" setting; a file without the line shows it */
+			add(buf, 0, battery <= 10 ? &cfg.critical : battery <= 20 ? &cfg.warn : &cfg.text, 5);
 		add(charging ? I_CHARGING : battery_icons[battery / 10], 1, &cfg.text, GAP);
 	}
 	group++;
@@ -2691,6 +2692,7 @@ static void load_config(const char *path)
 		{"launcher", cfg.launcher, sizeof cfg.launcher, NULL},
 		{"dock_size", cfg.dock_size, sizeof cfg.dock_size, NULL},
 		{"dock_hide", cfg.dock_hide, sizeof cfg.dock_hide, NULL},
+		{"battery_percent", cfg.battery_percent, sizeof cfg.battery_percent, NULL},
 		{"bg", NULL, 0, &cfg.bg}, {"surface", NULL, 0, &cfg.surface}, {"text", NULL, 0, &cfg.text},
 		{"muted", NULL, 0, &cfg.muted}, {"accent", NULL, 0, &cfg.accent},
 		{"warn", NULL, 0, &cfg.warn}, {"critical", NULL, 0, &cfg.critical},

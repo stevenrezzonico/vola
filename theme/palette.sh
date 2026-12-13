@@ -105,8 +105,14 @@ br_blue=$(mix $accent $text 30)
 br_magenta=$(mix $magenta $text 30)
 br_cyan=$(mix $cyan $text 30)
 
+# The charge as a number beside the battery in the bar: shown unless the setting's file says "no".
+battery_percent=1
+[ "$(cat "$_conf/batterypercent" 2>/dev/null)" != no ] || battery_percent=0
+# Window shadows: on unless the setting's file says "no".
+shadows=yes
+[ "$(cat "$_conf/shadows" 2>/dev/null)" != no ] || shadows=no
 # Every name a template may use as @name@.
 tokens="bg surface border text muted accent ok warn critical on_accent gtk_dark term_bg dock_size dock_hide pointer_speed
 	font_ui font_ui_size font_mono font_mono_size font_icons icon_theme radius pad
-	clock_time clock_date touchpad_tap touchpad_natural mako_hide
+	clock_time clock_date touchpad_tap touchpad_natural shadows battery_percent mako_hide
 	dim magenta cyan br_red br_green br_yellow br_blue br_magenta br_cyan"

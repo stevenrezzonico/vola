@@ -98,7 +98,7 @@ static struct {
 	uint32_t surface, border, text, muted, close, iconify, max; /* 0xRRGGBB */
 	int radius, gap;
 	double pointer_speed;
-	bool tap, natural;
+	bool tap, natural, shadows;
 	struct bind binds[MAX_BINDS];
 	int nbinds;
 } cfg;
@@ -293,7 +293,7 @@ static void load_config(void)
 	cfg.nbinds = 0;
 	cfg.surface = 0x2C2C2E, cfg.border = 0x3A3A3C, cfg.text = 0xF5F5F7, cfg.muted = 0x98989D;
 	cfg.close = 0xFF453A, cfg.iconify = 0xFFD60A, cfg.max = 0x32D74B;
-	cfg.radius = 8, cfg.gap = 8, cfg.pointer_speed = 0, cfg.tap = true, cfg.natural = true;
+	cfg.radius = 8, cfg.gap = 8, cfg.pointer_speed = 0, cfg.tap = true, cfg.natural = true, cfg.shadows = true;
 	strcpy(cfg.font, "sans");
 	strcpy(cfg.font_size, "11");
 	cfg.menu[0] = 0;
@@ -335,6 +335,8 @@ static void load_config(void)
 			cfg.tap = !strcmp(value, "yes");
 		else if (!strcmp(line, "natural"))
 			cfg.natural = !strcmp(value, "yes");
+		else if (!strcmp(line, "shadows"))
+			cfg.shadows = !strcmp(value, "yes");
 		else if ((!strcmp(line, "bind") || !strcmp(line, "bindr")) && cfg.nbinds < MAX_BINDS) {
 			char *action = strchr(value, ' ');
 			if (!action)
@@ -569,7 +571,7 @@ static void view_decorate(struct view *v, bool redraw)
 	wlr_scene_node_set_enabled(&v->grip->node, show && !v->maximized);
 	for (int i = 0; i < 3; i++)
 		wlr_scene_node_set_enabled(&v->sides[i]->node, show);
-	bool shade = show && !v->maximized && !v->tiled;
+	bool shade = cfg.shadows && show && !v->maximized && !v->tiled;
 	for (int i = 0; i < 8; i++)
 		wlr_scene_node_set_enabled(&v->shadow[i]->node, shade);
 	if (shade) {
