@@ -102,6 +102,7 @@ Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station
 | Super+Up | Maximize, and back |
 | Super+Down | Minimize |
 | Super+F | Fullscreen, and back |
+| Super+Tab, Super+Shift+Tab; Super+W; Super+M; Ctrl+Super+F; Super+comma; Ctrl+Super+Q; Super+Shift+3, Super+Shift+4 | The keys of a Mac, with Super for Command: next and previous window, close window, minimize, fullscreen, Settings, lock, screenshot of the screen and of a region |
 | Drag a title bar; double click on it | Move the window; maximize, and back |
 | The three buttons of a title bar | Red closes, yellow minimizes (the dock's icon brings the window back), green maximizes |
 | Drag a window's edge or corner | Resize |

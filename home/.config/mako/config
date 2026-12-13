@@ -6,9 +6,11 @@ background-color=#@surface@
 text-color=#@text@
 border-color=#@border@
 border-size=1
-border-radius=@radius@
-padding=@pad@
-margin=@pad@
+border-radius=14
+padding=12
+margin=10
+width=340
+format=<b>%s</b>\n%b
 icons=0
 default-timeout=5000
 # 1 while "Do not disturb" is on in Settings.
