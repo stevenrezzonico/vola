@@ -1,0 +1,7 @@
+# Hardware list for Intel graphics that the old VA-API driver serves: up to Broadwell, and the
+# Atom chips Bay Trail and Cherry Trail (hardware=intel-i965 in /etc/vola.conf).
+# Checked on a Medion E2227T (Atom x5-Z8300), 13 December 2026.
+#
+# Not listed: intel-ucode. Loading microcode means a change to the bootloader, which Vola does not touch.
+# Firmware: this laptop needed none beyond what setup-alpine installed.
+libva-intel-driver
