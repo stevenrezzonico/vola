@@ -16,7 +16,7 @@
 #include <gtk/gtk.h>
 
 enum kind { CHOICE, FLAG };
-enum apply { THEME, IDLE };
+enum apply { THEME, IDLE, NONE };
 
 /* A CHOICE lists "label<TAB>value" lines; def is the value that means "no file".
  * A FLAG is a switch; def is what the file holds when it exists. Most flags are on when
@@ -60,6 +60,7 @@ static const struct opt opts[] = {
 	{MOUSE, "Keyboard layout", "layout", "default", CHOICE, false, LAYOUTS, THEME},
 	{"Screen", "Lock after", "lock", "300", CHOICE, false, LOCKS, IDLE},
 	{"Screen", "Screen off", "screenoff", "30", CHOICE, false, OFFS, IDLE},
+	{"About", "Look for updates at login", "updatecheck", "no", FLAG, true, NULL, NONE}, /* bin/vola-update */
 	{"Screen", "Lock screen", "lockimage", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures */
 };
 static const char *const pages[] = {"Appearance", "Desktop", MOUSE, "Screen", "Sound", "Network", "About"};
@@ -183,6 +184,8 @@ static void run(const char *command)
 
 static void apply(const struct opt *o)
 {
+	if (o->apply == NONE)
+		return; /* the file is all: its reader looks at it when it runs */
 	if (o->apply == IDLE)
 		run("pkill -x swayidle; exec idle-lock >/dev/null 2>&1"); /* the new times */
 	else
@@ -669,11 +672,12 @@ static void add_extras(GtkWidget *page, const char *name)
 		add_button(page, "Wi-Fi networks", "Wi-Fi…", "wifi-menu");
 		add_button(page, "Bluetooth devices", "Bluetooth…", "bt-menu");
 	} else if (!strcmp(name, "About")) {
-		add_about(page, "Desktop", g_strdup("Vola"));
+		add_about(page, "Desktop", output_of("echo \"Vola $(cat /etc/vola-release 2>/dev/null)\""));
 		add_about(page, "System", output_of(". /etc/os-release && echo \"$PRETTY_NAME\""));
 		add_about(page, "Kernel", output_of("uname -r"));
 		add_about(page, "Memory", output_of("awk '/^MemTotal/ { printf \"%.1f GB\\n\", $2 / 1048576 }' /proc/meminfo"));
 		add_about(page, "Disk, free", output_of("df -h / | awk 'NR == 2 { print $4 \" of \" $2 }'"));
+		add_button(page, "Updates", "Look for updates…", "vola-update");
 	}
 }
 
@@ -781,10 +785,14 @@ int main(int argc, char **argv)
 		gtk_container_set_border_width(GTK_CONTAINER(outer), 24);
 		gtk_box_pack_start(GTK_BOX(outer), name, FALSE, FALSE, 0);
 		gtk_box_pack_start(GTK_BOX(outer), page, FALSE, FALSE, 0);
+		bool facts = !strcmp(pages[p], "About"); /* its facts come before its switch */
+		if (facts)
+			add_extras(page, pages[p]);
 		for (size_t i = 0; i < G_N_ELEMENTS(opts); i++)
 			if (!strcmp(opts[i].page, pages[p]))
 				add_option(page, &opts[i]);
-		add_extras(page, pages[p]);
+		if (!facts)
+			add_extras(page, pages[p]);
 		gtk_stack_add_titled(GTK_STACK(stack), outer, pages[p], pages[p]);
 	}
 	gtk_widget_show_all(window);

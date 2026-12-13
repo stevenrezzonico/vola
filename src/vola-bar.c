@@ -10,7 +10,8 @@
  * The settings come from ~/.config/vola/bar.conf, which user.sh renders from the palette.
  *
  * usage: vola-bar [CONFIG]    vola-bar --test
- * SIGUSR1 reads the volume again (the volume keys send it).
+ * SIGUSR1 reads the volume again (Settings sends it).
+ * SIGWINCH reads the volume again and shows the volume panel for a moment (the volume keys).
  * SIGUSR2 reads everything again (the Wi-Fi, Bluetooth and sound menus send it).
  */
 #define _GNU_SOURCE
@@ -256,6 +257,7 @@ static char ssid[64];
 static bool wifi_present, wired, bt_connected;
 static int wifi_level; /* 0 to 3 */
 static int volume = -1, volume_tries; /* -1: not known, nothing shown */
+static bool vol_dirty; /* the volume was read again: the volume panel is drawn again */
 static bool muted;
 static int battery = -1;
 static bool charging;
@@ -476,7 +478,7 @@ static void update_volume(void)
 	} else {
 		volume = -1;
 	}
-	dirty = true;
+	dirty = vol_dirty = true;
 }
 
 static void update_battery(void)
@@ -2018,10 +2020,133 @@ static void click_menu(void)
 	act(&chosen);
 }
 
+/* --- the volume panel -------------------------------------------------------
+ * A small panel under the bar's volume icon: the icon (a click mutes) and a slider.
+ * A click on the bar's icon opens it; the volume keys and the wheel show it for a moment. */
+
+enum { VOL_W = 236, VOL_H = 40, VOL_ICON = 40, VOL_END = 18, VOL_TRACK = 6, VOL_KNOB = 16, VOL_SHORT = 1600, VOL_LONG = 5000 };
+static struct {
+	struct wl_surface *surface;
+	struct zwlr_layer_surface_v1 *layer;
+	struct buffer buffers[2];
+	bool ready, dirty, drag;
+	int64_t until; /* when it goes, unless the pointer is on it */
+} vol;
+
+static int64_t now_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void vol_hide(void)
+{
+	if (vol.layer)
+		zwlr_layer_surface_v1_destroy(vol.layer);
+	if (vol.surface)
+		wl_surface_destroy(vol.surface);
+	if (pointer_surface == vol.surface)
+		pointer_surface = NULL;
+	buffer_free(&vol.buffers[0]);
+	buffer_free(&vol.buffers[1]);
+	vol.layer = NULL, vol.surface = NULL;
+	vol.ready = vol.drag = false;
+}
+
+static void vol_configure(void *data, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h)
+{
+	zwlr_layer_surface_v1_ack_configure(l, serial);
+	vol.ready = vol.dirty = true;
+}
+static void vol_closed(void *data, struct zwlr_layer_surface_v1 *l)
+{
+	vol_hide();
+}
+static const struct zwlr_layer_surface_v1_listener vol_listener = {vol_configure, vol_closed};
+
+/* Show it for so many milliseconds more, under the bar's volume icon. */
+static void vol_show(int ms)
+{
+	if (volume < 0 || !bar.out || !bar.width)
+		return;
+	vol.until = now_ms() + ms;
+	vol.dirty = true;
+	if (vol.surface)
+		return;
+	int centre = bar.width - VOL_W / 2 - 6, s = scale();
+	for (int i = 0; i < nseg; i++)
+		if (segs[i].volume)
+			centre = (segs[i].x0 + segs[i].x1) / 2 / s;
+	int right = bar.width - centre - VOL_W / 2;
+	vol.surface = wl_compositor_create_surface(compositor);
+	vol.layer = zwlr_layer_shell_v1_get_layer_surface(shell, vol.surface, bar.out->wl,
+		ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "volume");
+	zwlr_layer_surface_v1_add_listener(vol.layer, &vol_listener, NULL);
+	zwlr_layer_surface_v1_set_anchor(vol.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+	zwlr_layer_surface_v1_set_size(vol.layer, VOL_W, VOL_H);
+	zwlr_layer_surface_v1_set_margin(vol.layer, 6, right < 6 ? 6 : right, 0, 0);
+	wl_surface_commit(vol.surface);
+}
+
+/* The slider's ends, in logical pixels from the panel's left. */
+static int vol_x0(void) { return VOL_ICON + VOL_KNOB / 2; }
+static int vol_x1(void) { return VOL_W - VOL_END - VOL_KNOB / 2; }
+
+/* The pointer, held down, is at x: the volume follows. One wpctl run for each new percent. */
+static void vol_drag(int x)
+{
+	int pct = (x - vol_x0()) * 100 / (vol_x1() - vol_x0());
+	pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+	if (pct == volume)
+		return;
+	char cmd[80];
+	snprintf(cmd, sizeof cmd, "wpctl set-volume @DEFAULT_AUDIO_SINK@ %d%% >/dev/null 2>&1", pct);
+	if (system(cmd) == 0)
+		volume = pct;
+	dirty = vol.dirty = true;
+}
+
+/* Called on every turn of the main loop: the panel goes when its time is over. */
+static void vol_tick(void)
+{
+	if (!vol.surface || vol.drag)
+		return;
+	if (pointer_surface == vol.surface)
+		vol.until = now_ms() + 800; /* it stays under the pointer, and a little longer */
+	else if (now_ms() >= vol.until)
+		vol_hide();
+}
+
+static void draw_vol(void)
+{
+	vol.dirty |= vol_dirty;
+	vol_dirty = false;
+	if (!vol.surface || !vol.ready || !vol.dirty)
+		return;
+	int s = scale(), w = VOL_W * s, h = VOL_H * s;
+	struct buffer *b = buffer_get(vol.buffers, w, h);
+	if (!b || !load_fonts(s))
+		return;
+	fill(b, PIXMAN_OP_SRC, 0, 0, w, h, &(pixman_color_t){0, 0, 0, 0});
+	rounded(b, 0, 0, w, h, 11 * s, &cfg.dock_edge);
+	rounded(b, s, s, w - 2 * s, h - 2 * s, 10 * s, &cfg.menu_bg);
+	const char *icon = muted ? I_MUTED : I_VOLUME;
+	draw_text(b->pix, font_icons, (VOL_ICON * s - text_width(font_icons, icon)) / 2 + 2 * s, 0, h, icon, muted ? &cfg.muted : &cfg.text);
+	int x0 = vol_x0() * s, x1 = vol_x1() * s, t = VOL_TRACK * s, k = VOL_KNOB * s;
+	int at = x0 + (x1 - x0) * (volume > 100 ? 100 : volume) / 100;
+	rounded(b, x0 - t / 2, (h - t) / 2, x1 - x0 + t, t, t / 2, &cfg.dock_edge);
+	rounded(b, x0 - t / 2, (h - t) / 2, at - x0 + t, t, t / 2, muted ? &cfg.muted : &cfg.accent);
+	rounded(b, at - k / 2, (h - k) / 2, k, k, k / 2, &cfg.muted);
+	rounded(b, at - k / 2 + s, (h - k) / 2 + s, k - 2 * s, k - 2 * s, k / 2 - s, &cfg.white);
+	show_buffer(vol.surface, b, s);
+	vol.dirty = false;
+}
+
 /* --- clicks ---------------------------------------------------------------- */
 
-/* The bar. Left click: a title's menu, an item's command, mute. Right click on the
- * volume: the sound menu. */
+/* The bar. Left click: a title's menu, an item's command, the volume panel. Right click on
+ * the volume: the sound menu. */
 static void click_bar(uint32_t button)
 {
 	int g = group_at(pointer_x * scale());
@@ -2031,8 +2156,10 @@ static void click_bar(uint32_t button)
 			continue;
 		if (s->title >= 0 && button == BTN_LEFT)
 			menu_title(s->title);
+		else if (s->volume && button == BTN_LEFT && vol.surface)
+			vol_hide();
 		else if (s->volume && button == BTN_LEFT)
-			set_volume("set-mute @DEFAULT_AUDIO_SINK@ toggle");
+			vol_show(VOL_LONG);
 		else if (s->volume && button == BTN_RIGHT)
 			spawn("sound-menu", true);
 		else if (s->cmd && (button == BTN_LEFT || button == BTN_RIGHT))
@@ -2092,6 +2219,8 @@ static void pointer_moved(void)
 	}
 	if (menu.open && pointer_surface == menu.surface)
 		menu_motion();
+	if (vol.drag && pointer_surface == vol.surface)
+		vol_drag(pointer_x);
 }
 
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *surface,
@@ -2123,9 +2252,18 @@ static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time, wl_f
 static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time,
 		uint32_t button, uint32_t state)
 {
+	if (state != WL_POINTER_BUTTON_STATE_PRESSED)
+		vol.drag = false;
 	if (state != WL_POINTER_BUTTON_STATE_PRESSED || !pointer_surface)
 		return;
-	if (pointer_surface == menu.surface)
+	if (pointer_surface == vol.surface && vol.surface) {
+		if (pointer_x < VOL_ICON) {
+			set_volume("set-mute @DEFAULT_AUDIO_SINK@ toggle");
+		} else {
+			vol.drag = true;
+			vol_drag(pointer_x);
+		}
+	} else if (pointer_surface == menu.surface)
 		click_menu();
 	else if (pointer_surface == bar.surface)
 		click_bar(button);
@@ -2147,10 +2285,12 @@ static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time, uint32
 	bar.scroll += wl_fixed_to_int(value * 4); /* quarter units, so slow travel is not lost */
 	while (bar.scroll <= -60) {
 		set_volume("set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+");
+		vol_show(VOL_SHORT);
 		bar.scroll += 60;
 	}
 	while (bar.scroll >= 60) {
 		set_volume("set-volume @DEFAULT_AUDIO_SINK@ 5%-");
+		vol_show(VOL_SHORT);
 		bar.scroll -= 60;
 	}
 }
@@ -2851,6 +2991,7 @@ int main(int argc, char **argv)
 	sigemptyset(&mask);
 	sigaddset(&mask, SIGUSR1);
 	sigaddset(&mask, SIGUSR2);
+	sigaddset(&mask, SIGWINCH);
 	sigprocmask(SIG_BLOCK, &mask, NULL);
 	int signal_fd = signalfd(-1, &mask, SFD_CLOEXEC);
 	timer_fd = timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC);
@@ -2897,11 +3038,13 @@ int main(int argc, char **argv)
 		draw_bar();
 		draw_dock();
 		draw_menu();
+		draw_vol();
 		if (wl_display_flush(display) < 0 && errno != EAGAIN)
 			break;
-		if (poll(fds, 6, dock_sliding() ? 12 : -1) < 0 && errno != EINTR)
+		if (poll(fds, 6, dock_sliding() ? 12 : vol.surface ? 100 : -1) < 0 && errno != EINTR)
 			break;
 		dock_slide();
+		vol_tick();
 		if (fds[0].revents & POLLIN) {
 			if (wl_display_read_events(display) < 0)
 				break;
@@ -2922,6 +3065,8 @@ int main(int argc, char **argv)
 			struct signalfd_siginfo info;
 			if (read(signal_fd, &info, sizeof info) > 0) {
 				update_volume();
+				if (info.ssi_signo == SIGWINCH)
+					vol_show(VOL_SHORT); /* a volume key */
 				if (info.ssi_signo == SIGUSR2) {
 					update_battery();
 					update_network();

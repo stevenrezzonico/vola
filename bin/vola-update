@@ -1,0 +1,72 @@
+#!/bin/sh
+# Updates of Vola itself: looks for a newer release and, when asked, installs it.
+# Runs only while it has work: no daemon, nothing is installed without a click and a password.
+# Alpine's own packages are not its business: "apk upgrade" as root does those.
+#
+# usage: vola-update            look now; a window tells the result and offers the update
+#        vola-update login      the same from autostart: says something only when there is one
+#        vola-update latest     print the newest release ("0.123"), nothing when none is found
+#        vola-update install    as root: fetch the newest release to /opt/vola and install it
+#
+# A release is a tag "v0.N" of the repository, N being the number of commits; GitHub makes
+# one after each push that passed its checks. install.sh writes the installed one to
+# /etc/vola-release.
+set -u
+url=${VOLA_URL:-https://github.com/stevenrezzonico/vola}
+dir=/opt/vola
+conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola
+
+# The newest release, by the tags' numbers. 20 seconds, then it counts as no answer.
+latest() {
+	timeout 20 git ls-remote --tags --refs --sort=-v:refname "$url" 'v0.*' 2>/dev/null |
+		sed -n '1s|.*refs/tags/v||p'
+}
+# newer A B: release A is newer than B ("0.124" and "0.99": the last number counts)
+newer() { [ "${1##*.}" -gt "${2##*.}" ] 2>/dev/null; }
+have=$(cat "${VOLA_RELEASE:-/etc/vola-release}" 2>/dev/null) || have=
+
+case ${1:-} in
+latest)
+	latest
+	;;
+install)
+	[ "$(id -u)" -eq 0 ] || { echo "vola-update: run as root" >&2; exit 1; }
+	[ -d "$dir/.git" ] || { echo "vola-update: $dir is not a copy made by setup.sh" >&2; exit 1; }
+	new=$(latest)
+	[ -n "$new" ] || { echo "vola-update: no answer from $url" >&2; exit 1; }
+	echo "==> fetch Vola $new"
+	git -C "$dir" fetch -q "$url" "refs/tags/v$new:refs/tags/v$new" || exit 1
+	# Forward only: local changes or a newer copy stop it, nothing is thrown away.
+	git -C "$dir" merge -q --ff-only "v$new" || exit 1
+	sh "$dir/install.sh" || exit 1
+	. "$dir/config.sh"
+	echo "==> home directory of $user_name"
+	su "$user_name" -c "sh $dir/user.sh" || exit 1
+	echo
+	echo "Vola $new is installed. Log out and in: running programs are still the old ones."
+	;;
+login)
+	[ "$(cat "$conf/updatecheck" 2>/dev/null)" != no ] || exit 0
+	sleep 45 # the network comes up after the desktop
+	new=$(latest)
+	[ -n "$new" ] && [ -n "$have" ] && newer "$new" "$have" || exit 0
+	notify-send "Vola $new is available" "You have $have. Settings, About, Updates installs it."
+	;;
+'')
+	new=$(latest)
+	if [ -z "$new" ]; then
+		vola-dialog --icon dialog-warning --text "Could not look for updates" \
+			--detail "No answer from $url, or no release there yet."
+	elif [ -n "$have" ] && ! newer "$new" "$have"; then
+		vola-dialog --text "Vola is up to date" --detail "Version $have."
+	elif vola-dialog --text "Vola $new is available" \
+		--detail "You have ${have:-an unknown version}. A terminal fetches and installs the update; it asks for your password. Log out and in afterwards." \
+		--button "Update" --button "Later"; then
+		exec foot sh -c 'doas vola-update install; echo; echo "Press Enter to close."; read -r _'
+	fi
+	;;
+*)
+	echo "usage: vola-update [login | latest | install]" >&2
+	exit 2
+	;;
+esac

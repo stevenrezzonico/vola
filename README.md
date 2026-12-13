@@ -61,7 +61,14 @@ which is the way out of a broken session.
 
 ### Update
 
-Run `sh /opt/vola/setup.sh` as root. It updates `/opt/vola` and changes only what differs. Then log out and in.
+Settings, About, "Look for updates…" asks GitHub for the newest release. When there is one, a terminal
+fetches it to `/opt/vola` and installs it (`doas vola-update install`: it asks for your password), and
+changes only what differs. Then log out and in. At each login the desktop looks once by itself and tells
+you with a notification; "Look for updates at login" in Settings turns that off. Nothing is installed
+without your click and your password. A release is made of every push to `main` that passed the checks;
+its name is `v0.` and the number of commits. Alpine's own packages are not part of it: `apk upgrade`.
+
+By hand, as root: `vola-update install`, or `sh /opt/vola/setup.sh`, which takes the newest commit, released or not.
 
 ### By hand
 
@@ -90,6 +97,11 @@ Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station
 `iwctl station wlan0 connect <network>`; `bluetoothctl`. USB sticks mount under `/media/<name>`; unmount with
 `doas usb-mount remove <name>` (for example `sdb1`). Suspend: `doas zzz`. Power off: `doas poweroff`. Restart: `doas reboot`.
 
+A touch screen works: a finger on a window of a program that knows touch (Settings, Files, Firefox, the
+terminal) is touch there, so a drag scrolls. Anywhere else (the bar, the dock, a title bar, the desktop) one
+finger is the pointer with its left button. Not there: a long press as a right click, gestures with more
+fingers on the desktop, an on-screen keyboard.
+
 ## Key bindings
 
 | Keys | Action |
@@ -114,7 +126,7 @@ Wi-Fi and Bluetooth: click their icons in the bar. In a terminal: `iwctl station
 | Super and drag with the left button; with the right button | Move the window from anywhere in it; resize it by the nearest corner |
 | Print | Screenshot of the screen to `~/Pictures` |
 | Shift+Print | Screenshot of a region to `~/Pictures` |
-| Volume up, down, mute | `wpctl` on the default sink, 5% steps, capped at 100%; a held key keeps stepping |
+| Volume up, down, mute | `wpctl` on the default sink, 5% steps, capped at 100%; a held key keeps stepping. The volume panel shows the new level for a moment |
 | Microphone mute | `wpctl` on the default source |
 | Brightness up, down | `brightnessctl`, 5% steps; a held key keeps stepping |
 | Play/pause, next, previous | `playerctl` on the running player (mpv, Firefox) |
@@ -130,7 +142,7 @@ bottom, in the centre. Both are drawn by `vola-bar`, one process.
 | The menus after it | The application's own menus if it publishes them (Files does, and Firefox: File, Edit, View, History, Bookmarks, Tools, Help, with their submenus). For the others: File (New Window, Close Window) and Window (Minimize, Zoom, the list of windows) |
 | Bluetooth | Menu of devices (connect, disconnect, pair, power) |
 | Wi-Fi or network | Menu of networks (connect, passphrase, disconnect, forget, Wi-Fi off and on) |
-| Volume | Mute; the wheel changes the volume; a right click opens the menu of outputs and inputs |
+| Volume | A small panel with a slider; its icon mutes. The wheel changes the volume; a right click opens the menu of outputs and inputs |
 
 Windows have a soft shadow, stronger under the focused one (none when a window is maximized, takes half the
 screen or fills it). With a menu open, move along the bar to open the next one. Esc or a click beside it closes it. The other GTK 3 applications (Mousepad, Galculator, Settings)
@@ -191,7 +203,8 @@ in `~/.config/vola`:
 | Resolution, Scale | of each display: the sizes it lists; 100, 125, 150 or 200 %. Kept in `~/.config/vola/outputs` and set again at login |
 | On or off, Position | with two or more displays: each one on or off, and right of, left of, above or below the first |
 | Sound devices, Wi-Fi, Bluetooth | buttons that open those menus |
-| About | system, kernel, memory, free disk |
+| About | the installed release of Vola, system, kernel, memory, free disk |
+| Updates, Look for updates at login | a button that looks for a newer release now; the switch for the look at each login (see "Update") |
 
 Defaults: tap to click and natural scrolling on; the session locks after 5 minutes idle
 and the screen turns off 30 seconds later. Suspend locks first.
@@ -229,7 +242,7 @@ system/              files for /etc, mirroring their paths
 home/                templates for ~, mirroring their paths
 theme/palette.sh     the palette and fonts: the only place a colour is written
 theme/render.sh      renders home/ templates and the window buttons from the palette
-bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, launcher, appimage-sync, measure.sh, verify.sh
+bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, launcher, appimage-sync, vola-update, measure.sh, verify.sh
 icons/whitesur.sh    fetches and packs the WhiteSur icon theme (see Icons)
 src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus and the desktop background, one C program; vola-settings.c: the Settings window (GTK 3); vola-files.c: the file manager (GTK 3); vola-apps.c: the application grid; vola-dialog.c: message, question and password windows, also for scripts (usage at the top of the file); build.sh compiles them
 test.sh              self-checks that need no Alpine system
@@ -346,7 +359,7 @@ acpid bluetoothd crond dbus-daemonx2 dbus-run-sessio getty init iwd login ntpd p
   automatic login starts the desktop, suspend (s2idle, timed wake-up after 30 s) resumes with Wi-Fi and
   the session intact, Firefox shows its window 7 s after the start, dark mode and back.
 - **Not checked** (needs a person at the laptop): the list under "Manual checklist" below, the touch
-  screen, sound from the speaker, the keyboard and touchpad inside the desktop.
+  screen (written after these checks; tried with a virtual one in the test VM), sound from the speaker, the keyboard and touchpad inside the desktop.
 - **Open: two starts stopped at "Waiting for uevents to be processed".** It happened on two starts in a
   row, in the step where udev loads the drivers. The cause was not found. Ten later starts passed, four of
   them in the plain setup and three with automatic login on, as in the two that stopped. The way out
@@ -392,6 +405,8 @@ After `install.sh` on a fresh `sys` install. "Design" names the part of the desi
 - [ ] Close the lid on battery: suspends, and resume shows the lock screen, not the desktop.
 - [ ] Volume, mute, microphone-mute and brightness keys work, and the bar follows.
 - [ ] Touchpad: tap clicks, two-finger scroll moves content the natural way.
+- [ ] Touch screen: a tap in each corner lands under the finger; a tap starts a dock icon and opens a bar
+  menu; a finger drags a window by its title bar; a drag in Settings or Firefox scrolls.
 - [ ] USB stick (vfat, exfat, ntfs, ext4) appears under `/media`, and `doas usb-mount remove` releases it.
 - [ ] Bluetooth headset pairs with `bluetoothctl` and plays audio.
 - [ ] Screen sharing works in Firefox (a WebRTC test page).

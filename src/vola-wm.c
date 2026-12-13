@@ -4,7 +4,7 @@
  * It began as tinywl, the example compositor in the wlroots source (CC0), and does
  * what this desktop uses and no more: windows with a title bar of our own, the bar and
  * the menus (layer-shell), the lock screen (session-lock), idle, screenshots, the
- * clipboard tools, display settings. No XWayland, no tablets, no touch screens, no
+ * clipboard tools, display settings, touch screens. No XWayland, no tablets, no
  * input methods.
  *
  * usage: vola-wm [-c CONFIG] [-s STARTUP-COMMAND] [-e EXIT-COMMAND]
@@ -67,6 +67,7 @@
 #include <wlr/types/wlr_session_lock_v1.h>
 #include <wlr/types/wlr_single_pixel_buffer_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
+#include <wlr/types/wlr_touch.h>
 #include <wlr/types/wlr_viewporter.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_xdg_activation_v1.h>
@@ -180,7 +181,7 @@ static struct wlr_idle_notifier_v1 *idle;
 static struct wlr_idle_inhibit_manager_v1 *idle_inhibit;
 static struct wlr_foreign_toplevel_manager_v1 *foreign;
 static struct wlr_session_lock_v1 *lock;
-static bool locked;
+static bool locked, has_touch;
 
 static struct wl_list outputs, views, keyboards;
 static struct layer *keyboard_layer; /* a menu that holds the keyboard, or NULL */
@@ -1526,9 +1527,13 @@ static void pointer_moved(uint32_t time)
 	}
 }
 
+static struct wl_event_source *finger_timer;
+
 static void cursor_motion(struct wl_listener *listener, void *data)
 {
 	struct wlr_pointer_motion_event *e = data;
+	if (finger_timer)
+		wl_event_source_timer_update(finger_timer, 0); /* a mouse moves: the pointer stays */
 	wlr_cursor_move(cursor, &e->pointer->base, e->delta_x, e->delta_y);
 	pointer_moved(e->time_msec);
 }
@@ -1536,8 +1541,34 @@ static void cursor_motion(struct wl_listener *listener, void *data)
 static void cursor_motion_absolute(struct wl_listener *listener, void *data)
 {
 	struct wlr_pointer_motion_absolute_event *e = data;
+	if (finger_timer)
+		wl_event_source_timer_update(finger_timer, 0);
 	wlr_cursor_warp_absolute(cursor, &e->pointer->base, e->x, e->y);
 	pointer_moved(e->time_msec);
+}
+
+/* What a press does before it reaches a window or a menu, for a button and for a finger:
+ * the window under it gets the focus, and the keyboard goes where the press went. */
+static void pressed(struct view *v, struct wlr_surface *surface)
+{
+	if (v && !locked)
+		view_focus(v);
+	/* A click outside a menu that holds the keyboard (the launcher, the desktop menu) closes
+	 * it; the click then does what it would have done without the menu. */
+	if (keyboard_layer && !locked && keyboard_layer->surface->current.keyboard_interactive ==
+			ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE &&
+			!(surface && (wlr_surface_get_root_surface(surface) == keyboard_layer->surface->surface ||
+			wlr_xdg_popup_try_from_wlr_surface(surface))))
+		wlr_layer_surface_v1_destroy(keyboard_layer->surface);
+	/* A click on a menu that takes keys when asked (not the bar) gives it the keyboard. */
+	struct wlr_layer_surface_v1 *ls = surface ? wlr_layer_surface_v1_try_from_wlr_surface(surface) : NULL;
+	if (ls && ls->current.keyboard_interactive && !locked) {
+		keyboard_layer = ls->data;
+		update_focus();
+	} else if (!ls && keyboard_layer && !locked) {
+		keyboard_layer = NULL;
+		update_focus();
+	}
 }
 
 static void cursor_button(struct wl_listener *listener, void *data)
@@ -1561,24 +1592,7 @@ static void cursor_button(struct wl_listener *listener, void *data)
 	enum part part = part_at(cursor->x, cursor->y, &v, &surface, &sx, &sy, &edges);
 	struct wlr_keyboard *k = wlr_seat_get_keyboard(seat);
 	bool super = k && (wlr_keyboard_get_modifiers(k) & MOD_MASK) == WLR_MODIFIER_LOGO;
-	if (v && !locked)
-		view_focus(v);
-	/* A click outside a menu that holds the keyboard (the launcher, the desktop menu) closes
-	 * it; the click then does what it would have done without the menu. */
-	if (keyboard_layer && !locked && keyboard_layer->surface->current.keyboard_interactive ==
-			ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE &&
-			!(surface && (wlr_surface_get_root_surface(surface) == keyboard_layer->surface->surface ||
-			wlr_xdg_popup_try_from_wlr_surface(surface))))
-		wlr_layer_surface_v1_destroy(keyboard_layer->surface);
-	/* A click on a menu that takes keys when asked (not the bar) gives it the keyboard. */
-	struct wlr_layer_surface_v1 *ls = surface ? wlr_layer_surface_v1_try_from_wlr_surface(surface) : NULL;
-	if (ls && ls->current.keyboard_interactive && !locked) {
-		keyboard_layer = ls->data;
-		update_focus();
-	} else if (!ls && keyboard_layer && !locked) {
-		keyboard_layer = NULL;
-		update_focus();
-	}
+	pressed(v, surface);
 	/* Super and a drag: left moves the window, right resizes it by the nearest corner. */
 	if (v && super && (e->button == BTN_LEFT || e->button == BTN_RIGHT)) {
 		struct wlr_box f = view_frame_box(v);
@@ -1632,6 +1646,141 @@ static void cursor_axis(struct wl_listener *listener, void *data)
 static void cursor_frame(struct wl_listener *listener, void *data)
 {
 	wlr_seat_pointer_notify_frame(seat);
+}
+
+/* --- touch screens ----------------------------------------------------------
+ * A finger on a window whose program understands touch (GTK, Firefox, the terminal) reaches
+ * it as touch: a drag scrolls. Anywhere else (the bar, the dock, a title bar, the desktop)
+ * one finger is the pointer with its left button, so every part works without touch code
+ * of its own. */
+
+enum { MAX_TOUCHES = 10 };
+static struct { bool used; int32_t id; double ox, oy; } touches[MAX_TOUCHES]; /* ox, oy: where the touched surface is */
+static bool finger_is_pointer;
+static int32_t pointer_finger;
+
+/* A while after the finger that was the pointer went up: the pointer leaves what it was on
+ * and is not drawn, as if there were none. Else the dock's label, a hover, the volume panel
+ * would stay for ever on a computer with a touch screen only. Not at once: a dock that
+ * hides is called up by one touch and used by the next. */
+static int finger_left(void *data)
+{
+	if (finger_is_pointer || seat->pointer_state.button_count > 0)
+		return 0;
+	if (hovered) {
+		struct view *old = hovered;
+		hovered = NULL;
+		view_decorate(old, false);
+	}
+	wlr_seat_pointer_clear_focus(seat);
+	wlr_cursor_unset_image(cursor);
+	return 0;
+}
+
+static void touch_place(struct wlr_touch *t, double x, double y, double *lx, double *ly)
+{
+	/* The screen a touch device belongs to: the one it names, else the first. */
+	struct output *o, *own = NULL;
+	wl_list_for_each(o, &outputs, link)
+		if (!own || (t->output_name && !strcmp(t->output_name, o->wlr->name)))
+			own = o;
+	if (own)
+		wlr_cursor_map_input_to_output(cursor, &t->base, own->wlr);
+	wlr_cursor_absolute_to_layout_coords(cursor, &t->base, x, y, lx, ly);
+}
+
+static void finger_button(uint32_t time, enum wl_pointer_button_state state)
+{
+	struct wlr_pointer_button_event e = {.time_msec = time, .button = BTN_LEFT, .state = state};
+	cursor_button(NULL, &e);
+	wlr_seat_pointer_notify_frame(seat);
+}
+
+static void touch_down(struct wl_listener *listener, void *data)
+{
+	struct wlr_touch_down_event *e = data;
+	double lx, ly, sx, sy;
+	struct view *v;
+	struct wlr_surface *surface;
+	uint32_t edges = 0;
+	wlr_idle_notifier_v1_notify_activity(idle, seat);
+	touch_place(e->touch, e->x, e->y, &lx, &ly);
+	enum part part = part_at(lx, ly, &v, &surface, &sx, &sy, &edges);
+	struct wlr_seat_client *client = part == PART_SURFACE ?
+		wlr_seat_client_for_wl_client(seat, wl_resource_get_client(surface->resource)) : NULL;
+	int slot = 0;
+	while (slot < MAX_TOUCHES && touches[slot].used)
+		slot++;
+	if (client && !wl_list_empty(&client->touches) && slot < MAX_TOUCHES && !finger_is_pointer) {
+		pressed(v, surface);
+		touches[slot].used = true, touches[slot].id = e->touch_id;
+		touches[slot].ox = lx - sx, touches[slot].oy = ly - sy;
+		wlr_seat_touch_notify_down(seat, surface, e->time_msec, e->touch_id, sx, sy);
+		return;
+	}
+	if (finger_is_pointer || wlr_seat_touch_num_points(seat) > 0)
+		return; /* a second finger beside the one that is the pointer, or beside touches */
+	finger_is_pointer = true, pointer_finger = e->touch_id;
+	wlr_cursor_warp_closest(cursor, NULL, lx, ly);
+	pointer_moved(e->time_msec);
+	finger_button(e->time_msec, WL_POINTER_BUTTON_STATE_PRESSED);
+}
+
+static void touch_motion(struct wl_listener *listener, void *data)
+{
+	struct wlr_touch_motion_event *e = data;
+	double lx, ly;
+	wlr_idle_notifier_v1_notify_activity(idle, seat);
+	touch_place(e->touch, e->x, e->y, &lx, &ly);
+	if (finger_is_pointer && e->touch_id == pointer_finger) {
+		wlr_cursor_warp_closest(cursor, NULL, lx, ly);
+		pointer_moved(e->time_msec);
+		wlr_seat_pointer_notify_frame(seat);
+		return;
+	}
+	for (int i = 0; i < MAX_TOUCHES; i++)
+		if (touches[i].used && touches[i].id == e->touch_id)
+			wlr_seat_touch_notify_motion(seat, e->time_msec, e->touch_id, lx - touches[i].ox, ly - touches[i].oy);
+}
+
+/* A finger goes up, or the screen takes the touch back: the same for us. */
+static void touch_end(uint32_t time, int32_t id, bool cancelled)
+{
+	if (finger_is_pointer && id == pointer_finger) {
+		finger_is_pointer = false;
+		finger_button(time, WL_POINTER_BUTTON_STATE_RELEASED);
+		if (!finger_timer)
+			finger_timer = wl_event_loop_add_timer(wl_display_get_event_loop(display), finger_left, NULL);
+		wl_event_source_timer_update(finger_timer, 3000);
+		return;
+	}
+	for (int i = 0; i < MAX_TOUCHES; i++) {
+		if (!touches[i].used || touches[i].id != id)
+			continue;
+		touches[i].used = false;
+		struct wlr_touch_point *p = wlr_seat_touch_get_point(seat, id);
+		if (cancelled && p)
+			wlr_seat_touch_notify_cancel(seat, p->client);
+		else
+			wlr_seat_touch_notify_up(seat, time, id);
+	}
+}
+
+static void touch_up(struct wl_listener *listener, void *data)
+{
+	struct wlr_touch_up_event *e = data;
+	touch_end(e->time_msec, e->touch_id, false);
+}
+
+static void touch_cancel(struct wl_listener *listener, void *data)
+{
+	struct wlr_touch_cancel_event *e = data;
+	touch_end(e->time_msec, e->touch_id, true);
+}
+
+static void touch_frame(struct wl_listener *listener, void *data)
+{
+	wlr_seat_touch_notify_frame(seat);
 }
 
 static void request_cursor(struct wl_listener *listener, void *data)
@@ -1879,8 +2028,12 @@ static void new_input(struct wl_listener *listener, void *data)
 			gone->notify = pointer_gone;
 			wl_signal_add(&device->events.destroy, gone);
 		}
+	} else if (device->type == WLR_INPUT_DEVICE_TOUCH) {
+		wlr_cursor_attach_input_device(cursor, device);
+		has_touch = true; /* stays: a program asks for touch once, when it starts */
 	}
-	wlr_seat_set_capabilities(seat, WL_SEAT_CAPABILITY_POINTER | (wl_list_empty(&keyboards) ? 0 : WL_SEAT_CAPABILITY_KEYBOARD));
+	wlr_seat_set_capabilities(seat, WL_SEAT_CAPABILITY_POINTER | (wl_list_empty(&keyboards) ? 0 : WL_SEAT_CAPABILITY_KEYBOARD) |
+		(has_touch ? WL_SEAT_CAPABILITY_TOUCH : 0));
 }
 
 /* --- screens ---------------------------------------------------------------- */
@@ -2093,9 +2246,9 @@ static int on_signal(int number, void *data)
 
 /* Listeners that live as long as the compositor. wlroots wants every one removed before
  * the object it listens to is destroyed, so main() takes them off again at the end. */
-static struct wl_listener forever[40];
+static struct wl_listener forever[48];
 static int nforever;
-#define ON(signal, fn) (assert(nforever < 40), forever[nforever].notify = fn, wl_signal_add(signal, &forever[nforever++]))
+#define ON(signal, fn) (assert(nforever < 48), forever[nforever].notify = fn, wl_signal_add(signal, &forever[nforever++]))
 
 int main(int argc, char **argv)
 {
@@ -2216,6 +2369,11 @@ int main(int argc, char **argv)
 	ON(&cursor->events.button, cursor_button);
 	ON(&cursor->events.axis, cursor_axis);
 	ON(&cursor->events.frame, cursor_frame);
+	ON(&cursor->events.touch_down, touch_down);
+	ON(&cursor->events.touch_motion, touch_motion);
+	ON(&cursor->events.touch_up, touch_up);
+	ON(&cursor->events.touch_cancel, touch_cancel);
+	ON(&cursor->events.touch_frame, touch_frame);
 	ON(&wlr_cursor_shape_manager_v1_create(display, 1)->events.request_set_shape, request_shape);
 
 	seat = wlr_seat_create(display, "seat0");

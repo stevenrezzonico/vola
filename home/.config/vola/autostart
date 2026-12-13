@@ -26,3 +26,6 @@ vola-bar &
 idle-lock &
 
 battery-watch /sys/class/power_supply/@battery@ &
+
+# One look for a newer Vola, then it ends (bin/vola-update; a setting turns it off).
+vola-update login &

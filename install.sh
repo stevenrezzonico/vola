@@ -122,9 +122,16 @@ put() {
 done
 put "$here/bin/usb-mount" /usr/local/sbin/usb-mount 755
 put "$here/bin/autologin" /usr/local/sbin/autologin 755
-for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock appimage-sync launcher desktop-menu session-end; do
+for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock appimage-sync launcher desktop-menu session-end vola-update; do
 	put "$here/bin/$f" "/usr/local/bin/$f" 755
 done
+# The installed release, for Settings and vola-update: "0." and the number of commits, which
+# is the name of the release GitHub makes of the same commit. No file when this copy is no
+# git checkout.
+if commits=$(git -C "$here" rev-list --count HEAD 2>/dev/null); then
+	echo "0.$commits" >"$tmp"
+	place /etc/vola-release 644
+fi
 # The compositor, the bar and the application grid are C programs of our own (src/).
 # They are compiled here, and the compiler removed again.
 compile=

@@ -177,6 +177,19 @@ Output: HDMI 1	61
 Input: Built-in Audio Analog Stereo  ●	55
 Mute microphone	mic" ] || fail "sound-menu rows"
 
+# vola-update: the newest release is the one with the highest number, not the last in the
+# alphabet; a setting turns the look at login off before it waits or asks anyone.
+if command -v git >/dev/null; then
+	git init -q "$t/rel"
+	git -C "$t/rel" -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m one
+	for v in v0.9 v0.10 v0.2 other; do git -C "$t/rel" tag "$v"; done
+	[ "$(VOLA_URL=$t/rel sh bin/vola-update latest)" = 0.10 ] || fail "vola-update: the newest release"
+	[ -z "$(VOLA_URL=$t/none sh bin/vola-update latest)" ] || fail "vola-update: no repository, no release"
+fi
+mkdir -p "$t/upd/vola"
+echo no >"$t/upd/vola/updatecheck"
+XDG_CONFIG_HOME=$t/upd VOLA_URL=$t/none timeout 5 sh bin/vola-update login || fail "vola-update: the look at login is off"
+
 # session-end: nothing runs after Cancel; the main button runs the command.
 mkdir "$t/end"
 printf '#!/bin/sh\necho "$@" >>"%s/end/ran"\n' "$t" >"$t/end/doas"
