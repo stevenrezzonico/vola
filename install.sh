@@ -197,11 +197,32 @@ fi
 
 # Wi-Fi belongs to iwd alone: drop wireless stanzas from /etc/network/interfaces
 # and the wpa_supplicant service that setup-alpine enables for them.
+# The networks that wpa_supplicant knows go to iwd first, so Wi-Fi comes back by itself after
+# the reboot. The passphrase is copied on this computer only and never printed.
+# shortcut: a network name with other characters than letters, digits, space, - and _ is
+# skipped (iwd wants its file name hex-encoded); connect that one once with iwctl.
+wpa=${VOLA_WPA:-/etc/wpa_supplicant/wpa_supplicant.conf}
+iwd_dir=${VOLA_IWD:-/var/lib/iwd}
+if [ -f "$wpa" ]; then
+	[ -n "$dry" ] || (umask 077 && mkdir -p "$iwd_dir")
+	(umask 077 && awk -v dir="$iwd_dir" -v dry="$dry" '
+		/^[ \t]*ssid="/ { s = $0; sub(/^[^"]*"/, "", s); sub(/"[^"]*$/, "", s) }
+		/^[ \t]*psk=/ { p = $0; sub(/^[ \t]*psk=/, "", p) }
+		/^[ \t]*}/ {
+			f = dir "/" s ".psk"
+			if (s ~ /^[A-Za-z0-9 _-]+$/ && p != "" && system("test -e \"" f "\"") != 0) {
+				print (dry == "" ? "" : "would do: ") "Wi-Fi network \"" s "\" goes to iwd"
+				if (p ~ /^"/) { gsub(/^"|"$/, "", p); p = "Passphrase=" p } else p = "PreSharedKey=" p
+				if (dry == "") { printf "[Security]\n%s\n", p >f; close(f) }
+			}
+			s = p = ""
+		}' "$wpa")
+fi
 interfaces=/etc/network/interfaces
 if grep -Eq '^(auto|iface|allow-hotplug)[[:space:]]+wl' "$interfaces"; then
 	awk 'BEGIN { RS = ""; ORS = "\n\n" } !/(^|\n)(auto|iface|allow-hotplug)[ \t]+wl/' "$interfaces" >"$tmp"
 	place "$interfaces" "$(stat -c %a "$interfaces")"
-	echo "note: Wi-Fi moved to iwd. Connect again with: iwctl station $wifi_if connect <network>"
+	echo "note: Wi-Fi moved to iwd. A network not carried over: iwctl station $wifi_if connect <network>"
 fi
 # Runlevel by runlevel: "rc-update -a del" fails for each runlevel the service is not in,
 # and that ended this script on a computer with Wi-Fi.
