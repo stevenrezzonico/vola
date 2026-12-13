@@ -6,7 +6,7 @@ No display manager, no elogind, no polkit, no NetworkManager.
 
 It is a set of package lists, configuration and four scripts, `setup.sh` (the whole install in one command), `install.sh`, `user.sh` and `uninstall.sh`; there is no
 installer ISO. Alpine is the only system it runs on for now. It is developed and tested in a QEMU
-virtual machine and has not yet run on real hardware. Vola was called Cervino until 8 December 2026.
+virtual machine and has run on one real laptop (a Medion E2227T, 13 December 2026; see [Measured](#measured)). Vola was called Cervino until 8 December 2026.
 Differences from the design document are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ![Desktop with the menu bar, the dock, a file manager and a terminal](docs/screenshots/60-macos-light.png)
@@ -22,7 +22,7 @@ More in [docs/screenshots](docs/screenshots).
 
 ## Install
 
-On a fresh Alpine Linux 3.24 (x86_64, installed to disk with `setup-alpine`, disk mode `sys`), log in as root
+On a fresh Alpine Linux 3.24 or 3.25 (x86_64, installed to disk with `setup-alpine`, disk mode `sys`), log in as root
 (or type `su -` as another user) and run these two commands. The machine needs a network connection.
 
 ```
@@ -39,7 +39,10 @@ There is no file to edit. `setup.sh`:
   (another name: `sh setup.sh <name>`);
 - fetches Vola to `/opt/vola` (keep that folder: Settings uses it);
 - runs `install.sh` (packages, services, files under `/etc` and `/usr/local`; a few minutes, because it
-  compiles Vola's four programs) and `user.sh` (the login user's home directory).
+  compiles Vola's programs) and `user.sh` (the login user's home directory).
+
+Wi-Fi moves from wpa_supplicant to iwd. The networks that `setup-alpine` stored are carried over, so the
+computer is online again after the reboot. The router may give it another address than before.
 
 The settings are read from the machine: the login user is the first ordinary account, the keyboard layout
 comes from the console keymap, the Wi-Fi interface and the battery are the first ones found. To set one by
@@ -47,9 +50,11 @@ hand, write it in `/etc/vola.conf` (the names are in `config.sh`), for example `
 
 `install.sh` stops with nothing changed when a package of `packages/never.list` (elogind, polkit,
 NetworkManager, pulseaudio, a display manager and others) is installed or would be pulled in.
-Vola was only tested on a fresh Alpine install in a virtual machine. On a real machine, copy
-`packages/hw-vm.list` to `packages/hw-<name>.list`, add what its comments say (VA-API driver, microcode,
-firmware), and write `hardware=<name>` in `/etc/vola.conf`.
+The packages a machine's hardware needs are in `packages/hw-<name>.list`; `hardware=<name>` in
+`/etc/vola.conf` selects one, then run `install.sh` again. Without it the list of the test VM is used,
+which is empty: the desktop works, hardware video decoding does not. There are two lists:
+`hw-vm.list`, and `hw-intel-i965.list` for Intel graphics up to Broadwell and the Atom chips Bay Trail
+and Cherry Trail. For other hardware copy one and follow its comments (VA-API driver, firmware).
 
 The desktop starts only on the first console (tty1); the others (Ctrl+Alt+F2 and so on) stay plain shells,
 which is the way out of a broken session.
@@ -304,6 +309,46 @@ How to read it:
 - `bin/verify.sh` in the VM: 14 checks pass. Brightness and VA-API fail (no such hardware);
   Wi-Fi fails too: the VM has no Wi-Fi network to join.
 
+### Measured on a laptop
+
+13 December 2026, **Medion E2227T**: Intel Atom x5-Z8300 (Cherry Trail), 2 GB RAM, 64 GB eMMC, 1366x768
+touch screen, Intel 7265D Wi-Fi and Bluetooth. Alpine 3.25.0 (`linux-lts`), installed over Wi-Fi with
+`setup.sh`, then `hardware=intel-i965`. `bin/measure.sh` over SSH, 70 s after the desktop started:
+
+```
+== idle memory (free -m, 'used'; target about 143 MB, acceptable 120-175)
+163 MB used of 1897 MB
+
+== resident processes, kernel threads excluded (target about 24)
+25
+acpid bluetoothd crond dbus-daemonx2 dbus-run-sessio getty init iwd login ntpd pipewire pipewire-pulse seatd sed sh sshd sshd-sessionx2 swayidle syslogd udevd vola-bar vola-wm wireplumber
+
+== ten largest processes by PSS
+   50.4 MB  vola-wm
+   10.3 MB  wireplumber
+    8.1 MB  vola-bar
+    3.6 MB  pipewire
+```
+
+- **Memory.** 161 and 163 MB over two boots. With a real GPU `vola-wm` takes 50 to 59 MB, against 138 MB
+  with the VM's software renderer; the total stays the same because the kernel and its drivers use more.
+  With Files, Terminal and Settings open: 209 MB. With Firefox on an empty page: 719 MB.
+- **Processes.** 25 counted; `sshd`, two `sshd-session`, `sh` and `sed` belong to the measurement. That
+  leaves 20. `setup-alpine` had put three serial gettys on this laptop; `install.sh` takes them out.
+- **Disk.** 1524 MB, above the target: 247 MB are firmware packages that `setup-alpine` chose.
+- `bin/verify.sh`: all 17 checks pass (VA-API only with `hardware=intel-i965`: H.264, HEVC, VP8, JPEG).
+- **Checked over SSH:** drivers load at boot, Wi-Fi and DNS come back by themselves after the reboot,
+  speaker and microphone are found, the Bluetooth controller is powered, the backlight is writable,
+  automatic login starts the desktop, suspend (s2idle, timed wake-up after 30 s) resumes with Wi-Fi and
+  the session intact, Firefox shows its window 7 s after the start, dark mode and back.
+- **Not checked** (needs a person at the laptop): the list under "Manual checklist" below, the touch
+  screen, sound from the speaker, the keyboard and touchpad inside the desktop.
+- **Open: two starts stopped at "Waiting for uevents to be processed".** It happened on two starts in a
+  row, in the step where udev loads the drivers. The six starts after that passed, with the same
+  settings, and the cause was not found. If it happens: hold the power button and start again; if it
+  stays, boot the Alpine installer stick, mount the disk and remove `udev-trigger` and `udev-settle` from
+  `etc/runlevels/sysinit` to get a console.
+
 ### Enabled services
 
 After `install.sh` on a fresh `sys` install. "Design" names the part of the design that needs it.
@@ -328,6 +373,9 @@ After `install.sh` on a fresh `sys` install. "Design" names the part of the desi
 | killprocs, mount-ro, savecache | shutdown | Alpine base |
 | crond | default | **Not in the design.** Nothing is scheduled. Enabled by `setup-alpine`. |
 | sshd | default | **Not in the design.** Chosen in `setup-alpine`; the test VM is driven through it. |
+
+`install.sh` checks each of the four udev services by name and takes `mdev` and `hwdrivers` out of
+`sysinit`: with one of them missing no driver is loaded at boot.
 
 ### Manual checklist (needs a person at a real laptop)
 
