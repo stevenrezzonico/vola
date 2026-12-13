@@ -69,9 +69,22 @@ done
 run apk add $pkgs
 
 # --- device manager: libinput and wlroots need udev -------------------------
-if ! rc-update show sysinit | awk '{print $1}' | grep -qx udev; then
+# Each service by name, not "setup-devd udev" once: on a laptop udev was in sysinit without
+# udev-trigger, so no driver was loaded at boot (no graphics, no Wi-Fi, no keyboard in the session).
+levels=$(rc-update show | awk '{ s = $1; for (i = 3; i <= NF; i++) print s, $i }')
+in_level() { echo "$levels" | grep -qx "$1 $2"; }
+if ! in_level udev sysinit || ! in_level udev-trigger sysinit || ! in_level udev-settle sysinit ||
+		! in_level udev-postmount default || in_level mdev sysinit || in_level hwdrivers sysinit; then
 	say "device manager"
-	run setup-devd udev
+	run apk add -q eudev udev-init-scripts udev-init-scripts-openrc
+	for s in mdev hwdrivers; do
+		! in_level "$s" sysinit || run rc-update del "$s" sysinit
+	done
+	for s in udev udev-trigger udev-settle; do
+		in_level "$s" sysinit || run rc-update add "$s" sysinit
+	done
+	in_level udev-postmount default || run rc-update add udev-postmount default
+	echo "note: the device manager changed. Reboot before you log in to the desktop."
 fi
 
 # --- files ------------------------------------------------------------------
