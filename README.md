@@ -152,7 +152,8 @@ in the bar.
 | Dock | Action |
 |---|---|
 | The first icon | Application grid |
-| Left click on an application | Start it, or bring its window forward; on the focused application: its next window |
+| Left click on an application | Start it, or bring its window forward; on the focused application: its next window. The icon gets a tile while the button is down, and its dot blinks until the window is there |
+| Drag an icon kept in the dock | Moves it to another place among the kept ones; the order is stored |
 | Middle click | A new window |
 | Right click | Menu: its windows, New Window, Keep in Dock or Remove from Dock, Hide, Quit |
 | Right click on the first icon, or beside the icons | Turn Hiding On or Off (the setting "Hide the dock automatically") |
@@ -184,14 +185,14 @@ in `~/.config/vola`:
 |---|---|
 | Dark mode | on, off |
 | Accent colour | blue, purple, pink, orange, green, graphite |
-| Background | colours (four of them running into each other, light or dark with the mode), plain colour, or a PNG or JPEG from `~/Pictures` (scaled to cover the screen) |
+| Background | colours (four of them running into each other, light or dark with the mode), plain colour, one of Vola's five pictures (Peaks, Dunes, Night, Glow, Ember), a PNG or JPEG from `~/Pictures`, or one from anywhere through "Choose a file…" (scaled to cover the screen) |
 | Window shadows | on or off |
 | Font, Text size | Inter or Nimbus Sans (like Helvetica); small, normal, large |
 | Dock size | small, medium, large (icons of 40, 48, 64 pixels) |
 | Hide the dock automatically | on, off. When on, windows use the whole height and the dock slides up while the pointer is at the bottom edge of the screen, anywhere along it. Also in the menu of the dock's first icon |
 | 12-hour clock, Date | on or off; `Sat 12 Dec`, `Sat Dec 12`, `2026-12-12` |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
-| Lock screen | plain colour (light or dark with the mode), or a PNG or JPEG from `~/Pictures` behind the password ring |
+| Lock screen | plain colour (light or dark with the mode), or a picture behind the password ring: one of Vola's five, a PNG or JPEG from `~/Pictures`, or one from anywhere through "Choose a file…" |
 | Battery percentage in the bar | on: the charge as a number beside the battery; off: the battery alone |
 | Do not disturb | notifications off (critical ones, such as low battery, still show) |
 | Pointer speed | five steps |
@@ -236,6 +237,7 @@ config.sh            site settings
 setup.sh             the whole install in one command: repository, user, fetch, install.sh, user.sh
 install.sh           root part: packages, services, files under /etc
 uninstall.sh         removes what install.sh created, restores what it replaced
+wallpapers/          five pictures for the desktop and the lock screen, and make.py, which draws them
 user.sh              user part: files under ~/.config
 packages/            one list per layer; hw-<name>.list per machine; never.list
 system/              files for /etc, mirroring their paths

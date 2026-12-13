@@ -171,6 +171,7 @@ struct app {
 	uint32_t *pixels;
 	bool pinned;
 	int x; /* left edge of its icon in the dock, logical */
+	int64_t started; /* when a click started it, in milliseconds; 0 once its window is there */
 };
 
 static struct wl_display *display;
@@ -206,6 +207,9 @@ static struct {
 	int hover; /* index into shown[], -1 for none */
 	bool dirty;
 	bool up; /* a hiding dock: shown now */
+	int press; /* index into shown[] of the icon the left button is held on, -1 for none */
+	int press_x; /* where the button went down */
+	bool dragged; /* the held icon was moved: letting go is no click */
 	int slide; /* how far below its place it is drawn, logical: 0 in sight, dock_h() out of sight */
 	int64_t slid; /* when slide last moved, in milliseconds */
 	struct wl_surface *edge; /* a hiding dock: an unseen strip along the screen's bottom edge that calls it up */
@@ -218,7 +222,7 @@ static struct {
 	struct app apps[MAXDOCK];
 	int napps;
 	int shown[MAXDOCK], nshown; /* indices into apps[], in the dock's order */
-} dock = {.hover = -1, .trash = -1};
+} dock = {.hover = -1, .trash = -1, .press = -1};
 
 static struct {
 	bool open;
@@ -993,6 +997,52 @@ static void dock_build(void)
 	dock.dirty = true;
 }
 
+static int64_t now_ms(void);
+
+/* An application started from the dock shows it until its window is there, ten seconds at
+ * most: its dot blinks. The loop wakes for this only meanwhile. */
+static bool dock_starting(void)
+{
+	bool any = false;
+	for (int i = 0; i < dock.nshown; i++) {
+		struct app *a = &dock.apps[dock.shown[i]];
+		if (a->started && (window_of(a->id) || now_ms() - a->started > 10000))
+			a->started = 0;
+		any |= a->started != 0;
+	}
+	return any;
+}
+
+/* An icon the user may move: one kept in the dock, but not the grid of applications. */
+static bool dock_movable(int i)
+{
+	return i > 0 && i < dock.nshown && dock.apps[dock.shown[i]].pinned;
+}
+
+/* The left button is held on an icon and the pointer moves: past a few pixels the icon
+ * follows it, one place at a time, changing places with its neighbour. */
+static void dock_build(void);
+static void dock_drag(int x)
+{
+	if (!dock_movable(dock.press))
+		return;
+	if (abs(x - dock.press_x) > 8)
+		dock.dragged = true;
+	if (!dock.dragged)
+		return;
+	for (;;) {
+		struct app *a = &dock.apps[dock.shown[dock.press]];
+		int to = x < a->x - DOCK_GAP / 2 ? dock.press - 1 : x > a->x + cfg.dock_icon + DOCK_GAP / 2 ? dock.press + 1 : dock.press;
+		if (to == dock.press || !dock_movable(to))
+			break;
+		struct app *b = &dock.apps[dock.shown[to]], tmp = *a;
+		*a = *b;
+		*b = tmp;
+		dock.press = to;
+		dock_build();
+	}
+}
+
 /* The icon at this place of the dock's surface, as an index into shown[]; -1 for none. */
 static int dock_at(int x, int y)
 {
@@ -1032,6 +1082,8 @@ static void draw_dock(void)
 	for (int i = 0; i < dock.nshown; i++) {
 		struct app *a = &dock.apps[dock.shown[i]];
 		int x = a->x * s, y = py + DOCK_PAD * s;
+		if (i == dock.press) /* held down: a tile behind it */
+			rounded(b, x - 3 * s, y - 3 * s, icon + 6 * s, icon + 6 * s, 12 * s, &cfg.dock_edge);
 		if (a->icon) {
 			pixman_transform_t t;
 			pixman_transform_init_scale(&t, pixman_double_to_fixed((double)pixman_image_get_width(a->icon) / icon),
@@ -1046,7 +1098,7 @@ static void draw_dock(void)
 			rounded(b, x + 2 * s, y + 2 * s, icon - 4 * s, icon - 4 * s, 10 * s, &cfg.border);
 			draw_text(b->pix, font_bold, x + (icon - text_width(font_bold, letter)) / 2, y, icon, letter, &cfg.text);
 		}
-		if (window_of(a->id))
+		if (window_of(a->id) || (a->started && (now_ms() - a->started) / 300 % 2 == 0)) /* running, or starting: it blinks */
 			rounded(b, x + icon / 2 - 2 * s, y + icon + 2 * s, 4 * s, 4 * s, 2 * s, &cfg.text);
 	}
 	if (dock.sep_x >= 0)
@@ -2190,6 +2242,8 @@ static void click_dock(uint32_t button)
 		menu_show(-1, (bar.width - dock.width) / 2 + a->x + cfg.dock_icon / 2, -1);
 	} else if (button == BTN_MIDDLE || !w || a == dock.apps) {
 		struct item it = {.act = ACT_NEW};
+		if (!w && a != dock.apps && (dock.trash < 0 || a - dock.apps < dock.trash))
+			a->started = now_ms();
 		snprintf(it.arg, sizeof it.arg, "%s", a->id);
 		act(&it);
 	} else if (button == BTN_LEFT) {
@@ -2221,6 +2275,8 @@ static void pointer_moved(void)
 		menu_motion();
 	if (vol.drag && pointer_surface == vol.surface)
 		vol_drag(pointer_x);
+	if (dock.press >= 0 && pointer_surface == dock.surface)
+		dock_drag(pointer_x);
 }
 
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *surface,
@@ -2254,6 +2310,18 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
 {
 	if (state != WL_POINTER_BUTTON_STATE_PRESSED)
 		vol.drag = false;
+	/* The dock's left click happens when the button comes up on the icon it went down on:
+	 * meanwhile the icon shows that it is held, and may be dragged to another place. */
+	if (state != WL_POINTER_BUTTON_STATE_PRESSED && button == BTN_LEFT && dock.press >= 0) {
+		bool click = !dock.dragged && pointer_surface == dock.surface && dock_at(pointer_x, pointer_y) == dock.press;
+		if (dock.dragged)
+			pins_save();
+		dock.press = -1;
+		dock.dragged = false;
+		dock.dirty = true;
+		if (click)
+			click_dock(BTN_LEFT);
+	}
 	if (state != WL_POINTER_BUTTON_STATE_PRESSED || !pointer_surface)
 		return;
 	if (pointer_surface == vol.surface && vol.surface) {
@@ -2267,7 +2335,11 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
 		click_menu();
 	else if (pointer_surface == bar.surface)
 		click_bar(button);
-	else if (pointer_surface == dock.surface)
+	else if (pointer_surface == dock.surface && button == BTN_LEFT && !dock.slide && dock_at(pointer_x, pointer_y) >= 0) {
+		dock.press = dock_at(pointer_x, pointer_y);
+		dock.press_x = pointer_x;
+		dock.dirty = true;
+	} else if (pointer_surface == dock.surface)
 		click_dock(button);
 }
 /* The wheel over the volume: one notch (15 units) is 5%. A touchpad sends many small
@@ -3041,8 +3113,10 @@ int main(int argc, char **argv)
 		draw_vol();
 		if (wl_display_flush(display) < 0 && errno != EAGAIN)
 			break;
-		if (poll(fds, 6, dock_sliding() ? 12 : vol.surface ? 100 : -1) < 0 && errno != EINTR)
+		bool starting = dock_starting();
+		if (poll(fds, 6, dock_sliding() ? 12 : vol.surface || starting ? 100 : -1) < 0 && errno != EINTR)
 			break;
+		dock.dirty |= starting; /* the blinking dot */
 		dock_slide();
 		vol_tick();
 		if (fds[0].revents & POLLIN) {

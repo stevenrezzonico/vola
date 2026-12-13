@@ -207,14 +207,51 @@ static GtkWidget *row(GtkWidget *page, const char *label, GtkWidget *control)
 	return box;
 }
 
+#define CHOOSE "\tchoose" /* the id of "Choose a file…" in a list of pictures: no value has a tab */
+
 static void choice_changed(GtkComboBox *combo, gpointer data)
 {
 	const struct opt *o = data;
 	const char *id = gtk_combo_box_get_active_id(combo);
 	if (!id)
 		return;
-	set_value(o->file, id, o->def);
-	apply(o);
+	char *now = get_value(o->file, o->def);
+	if (!strcmp(id, CHOOSE)) {
+		/* A picture from anywhere: it joins the list and is chosen, which calls this again.
+		 * No picture, or a name the files of the theme cannot hold: back to what it was. */
+		GtkWidget *chooser = gtk_file_chooser_dialog_new("Choose a picture",
+			GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(combo))), GTK_FILE_CHOOSER_ACTION_OPEN,
+			"Cancel", GTK_RESPONSE_CANCEL, "Choose", GTK_RESPONSE_ACCEPT, NULL);
+		gtk_dialog_set_default_response(GTK_DIALOG(chooser), GTK_RESPONSE_ACCEPT);
+		gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(chooser), g_get_home_dir()); /* not "Recent" */
+		GtkFileFilter *filter = gtk_file_filter_new();
+		gtk_file_filter_set_name(filter, "Pictures (PNG, JPEG)");
+		gtk_file_filter_add_mime_type(filter, "image/png");
+		gtk_file_filter_add_mime_type(filter, "image/jpeg");
+		gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(chooser), filter);
+		/* GTK's own size for this window fills a small screen, and it sets it when the window
+		 * is shown: ours comes after. */
+		gtk_widget_show(chooser);
+		gtk_window_resize(GTK_WINDOW(chooser), 760, 500);
+		char *path = gtk_dialog_run(GTK_DIALOG(chooser)) == GTK_RESPONSE_ACCEPT ?
+			gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser)) : NULL;
+		gtk_widget_destroy(chooser);
+		if (path && !strpbrk(path, "\t\n:")) {
+			char *base = g_path_get_basename(path);
+			if (!gtk_combo_box_set_active_id(combo, path)) {
+				gtk_combo_box_text_insert(GTK_COMBO_BOX_TEXT(combo), gtk_tree_model_iter_n_children(gtk_combo_box_get_model(combo), NULL) - 1, path, base);
+				gtk_combo_box_set_active_id(combo, path);
+			}
+			g_free(base);
+		} else {
+			gtk_combo_box_set_active_id(combo, now);
+		}
+		g_free(path);
+	} else if (strcmp(id, now)) {
+		set_value(o->file, id, o->def);
+		apply(o);
+	}
+	g_free(now);
 }
 
 static gboolean flag_changed(GtkSwitch *sw, gboolean on, gpointer data)
@@ -249,8 +286,12 @@ static void add_pictures(GString *list, const char *dir, int depth)
 		}
 		char *lower = g_ascii_strdown(path, -1), *base = g_path_get_basename(path);
 		if ((g_str_has_suffix(lower, ".png") || g_str_has_suffix(lower, ".jpg") || g_str_has_suffix(lower, ".jpeg")) &&
-				!strpbrk(path, "\t\n"))
+				!strpbrk(path, "\t\n")) {
+			char *dot = strrchr(base, '.'); /* "Peaks", not "Peaks.png" */
+			if (dot && dot != base)
+				*dot = 0;
 			g_string_append_printf(list, "\n%s\t%s", base, path);
+		}
 		g_free(lower);
 		g_free(base);
 	}
@@ -273,6 +314,12 @@ static void add_option(GtkWidget *page, const struct opt *o)
 		char *dir = g_build_filename(g_get_home_dir(), "Pictures", NULL);
 		/* The desktop draws its colours itself; the lock screen has one colour or a picture. */
 		pictures = g_string_new(strcmp(o->file, "lockimage") ? "Colours\tnone\nPlain colour\tplain" : "Plain colour\tnone");
+		/* Vola's own pictures first (wallpapers/ of the copy user.sh ran from), then the user's. */
+		char *source = get_value("source", ""), *own = g_build_filename(source, "wallpapers", NULL);
+		if (source[0])
+			add_pictures(pictures, own, 2);
+		g_free(source);
+		g_free(own);
 		add_pictures(pictures, dir, 1);
 		g_free(dir);
 		choices = pictures->str;
@@ -287,8 +334,13 @@ static void add_option(GtkWidget *page, const struct opt *o)
 		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), tab + 1, *l);
 		listed |= !strcmp(tab + 1, now);
 	}
-	if (!listed) /* a value set by hand: shown as it is */
-		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), now, now);
+	if (!listed) { /* a value set by hand, or a picture from outside ~/Pictures: its name */
+		char *base = pictures ? g_path_get_basename(now) : g_strdup(now);
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), now, base);
+		g_free(base);
+	}
+	if (pictures)
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), CHOOSE, "Choose a file…");
 	gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), now);
 	gtk_widget_set_size_request(combo, 240, -1);
 	g_signal_connect(combo, "changed", G_CALLBACK(choice_changed), (gpointer)o);
