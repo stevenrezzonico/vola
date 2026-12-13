@@ -190,9 +190,11 @@ if grep -Eq '^(auto|iface|allow-hotplug)[[:space:]]+wl' "$interfaces"; then
 	place "$interfaces" "$(stat -c %a "$interfaces")"
 	echo "note: Wi-Fi moved to iwd. Connect again with: iwctl station $wifi_if connect <network>"
 fi
-if rc-update show | awk '{print $1}' | grep -qx wpa_supplicant; then
-	run rc-update -a del wpa_supplicant
-fi
+# Runlevel by runlevel: "rc-update -a del" fails for each runlevel the service is not in,
+# and that ended this script on a computer with Wi-Fi.
+for level in $(rc-update show | awk '$1 == "wpa_supplicant" { for (i = 3; i <= NF; i++) print $i }'); do
+	run rc-update del wpa_supplicant "$level"
+done
 
 # Fewer resident processes (owner's decision, 3 December 2026):
 # seatd and iwd each pipe their log through a logger process of their own.
