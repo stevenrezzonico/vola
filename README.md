@@ -13,7 +13,7 @@ Differences from the design document are in [docs/DECISIONS.md](docs/DECISIONS.m
 
 | | |
 |---|---|
-| ![Application grid with its search field](docs/screenshots/38-apps.png) Application grid | ![The Settings window: the Screen page](docs/screenshots/50-settings.png) Settings |
+| ![Application grid with its search field](docs/screenshots/38-apps.png) Application grid | ![The Settings window: the Displays page](docs/screenshots/50-settings.png) Settings |
 | ![Dark mode, with the menu of a dock icon](docs/screenshots/61-macos-dark.png) Dark mode, and a dock icon's menu | ![Launcher](docs/screenshots/31-start-menu.png) Launcher |
 | ![The file manager, with its File menu open in the menu bar](docs/screenshots/64-files-menu.png) Files: its menus are in the menu bar | ![Firefox's File menu in the menu bar](docs/screenshots/62-menu-firefox.png) Firefox's menus in the menu bar |
 | ![Green accent colour](docs/screenshots/34-accent-green.png) Accent colour, one of six | ![Background picker over a picture background](docs/screenshots/35-background.png) Background picture |
@@ -66,7 +66,8 @@ fetches it to `/opt/vola` and installs it (`doas vola-update install`: it asks f
 changes only what differs. Then log out and in. At each login the desktop looks once by itself and tells
 you with a notification; "Look for updates at login" in Settings turns that off. Nothing is installed
 without your click and your password. A release is made of every push to `main` that passed the checks;
-its name is `v0.` and the number of commits. Alpine's own packages are not part of it: `apk upgrade`.
+its name is `v0.` and the number of commits. Alpine's own packages are not part of it: "Upgrade…" on
+the same page runs `doas apk upgrade -U` in a terminal, with your password.
 
 By hand, as root: `vola-update install`, or `sh /opt/vola/setup.sh`, which takes the newest commit, released or not.
 
@@ -179,7 +180,7 @@ Settings is a window (`vola-settings`, GTK 3; Super+I, System Settings in the Vo
 subject. It runs only while it is open. A change takes effect at once, and each setting is one small file
 in `~/.config/vola`:
 
-![The Settings window: the Desktop page](docs/screenshots/66-settings.png)
+![The Settings window: the Dock and bar page](docs/screenshots/66-settings.png)
 
 | Setting | Choices |
 |---|---|
@@ -192,7 +193,7 @@ in `~/.config/vola`:
 | Hide the dock automatically | on, off. When on, windows use the whole height and the dock slides up while the pointer is at the bottom edge of the screen, anywhere along it. Also in the menu of the dock's first icon |
 | 12-hour clock, Date | on or off; `Sat 12 Dec`, `Sat Dec 12`, `2026-12-12` |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
-| Lock screen | plain colour (light or dark with the mode), or a picture behind the password ring: one of Vola's five, a PNG or JPEG from `~/Pictures`, or one from anywhere through "Choose a file…" |
+| Lock screen, Picture | plain colour (light or dark with the mode), or a picture behind the password ring: one of Vola's five, a PNG or JPEG from `~/Pictures`, or one from anywhere through "Choose a file…" |
 | Battery percentage in the bar | on: the charge as a number beside the battery; off: the battery alone |
 | Do not disturb | notifications off (critical ones, such as low battery, still show) |
 | Pointer speed | five steps |
@@ -206,6 +207,7 @@ in `~/.config/vola`:
 | Sound devices, Wi-Fi, Bluetooth | buttons that open those menus |
 | About | the installed release of Vola, system, kernel, memory, free disk |
 | Updates, Look for updates at login | a button that looks for a newer release now; the switch for the look at each login (see "Update") |
+| Alpine's packages | a button that upgrades the system's packages in a terminal (`doas apk upgrade -U`) |
 
 Defaults: tap to click and natural scrolling on; the session locks after 5 minutes idle
 and the screen turns off 30 seconds later. Suspend locks first.

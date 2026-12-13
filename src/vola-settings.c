@@ -41,6 +41,8 @@ static const char LAYOUTS[] = "As installed\tdefault\nEnglish (US)\tus\nEnglish 
 	"Italian\tit\nSpanish\tes\nPortuguese\tpt\nDutch\tnl\nSwedish\tse\nNorwegian\tno\nDanish\tdk\nFinnish\tfi\nPolish\tpl";
 
 #define MOUSE "Mouse and keyboard"
+#define BAR "Dock and bar"
+#define LOCK "Lock screen"
 static const struct opt opts[] = {
 	{"Appearance", "Dark mode", "mode", "dark", FLAG, false, NULL, THEME},
 	{"Appearance", "Accent colour", "accent", "blue", CHOICE, false, ACCENTS, THEME},
@@ -48,22 +50,22 @@ static const struct opt opts[] = {
 	{"Appearance", "Window shadows", "shadows", "no", FLAG, true, NULL, THEME},
 	{"Appearance", "Font", "font", "inter", CHOICE, false, FONTS, THEME},
 	{"Appearance", "Text size", "size", "normal", CHOICE, false, SIZES, THEME},
-	{"Desktop", "Dock size", "docksize", "48", CHOICE, false, DOCKS, THEME},
-	{"Desktop", "Hide the dock automatically", "dockhide", "on", FLAG, false, NULL, THEME},
-	{"Desktop", "12-hour clock", "clock", "12", FLAG, false, NULL, THEME},
-	{"Desktop", "Date", "date", "dmy", CHOICE, false, DATES, THEME},
-	{"Desktop", "Battery percentage in the bar", "batterypercent", "no", FLAG, true, NULL, THEME},
-	{"Desktop", "Do not disturb", "dnd", "on", FLAG, false, NULL, THEME},
+	{BAR, "Dock size", "docksize", "48", CHOICE, false, DOCKS, THEME},
+	{BAR, "Hide the dock automatically", "dockhide", "on", FLAG, false, NULL, THEME},
+	{BAR, "12-hour clock", "clock", "12", FLAG, false, NULL, THEME},
+	{BAR, "Date", "date", "dmy", CHOICE, false, DATES, THEME},
+	{BAR, "Battery percentage in the bar", "batterypercent", "no", FLAG, true, NULL, THEME},
+	{BAR, "Do not disturb", "dnd", "on", FLAG, false, NULL, THEME},
 	{MOUSE, "Pointer speed", "pointer", "0", CHOICE, false, SPEEDS, THEME},
 	{MOUSE, "Tap to click", "tap", "no", FLAG, true, NULL, THEME},
 	{MOUSE, "Natural scrolling", "natural", "no", FLAG, true, NULL, THEME},
 	{MOUSE, "Keyboard layout", "layout", "default", CHOICE, false, LAYOUTS, THEME},
-	{"Screen", "Lock after", "lock", "300", CHOICE, false, LOCKS, IDLE},
-	{"Screen", "Screen off", "screenoff", "30", CHOICE, false, OFFS, IDLE},
+	{LOCK, "Lock after", "lock", "300", CHOICE, false, LOCKS, IDLE},
+	{LOCK, "Screen off", "screenoff", "30", CHOICE, false, OFFS, IDLE},
 	{"About", "Look for updates at login", "updatecheck", "no", FLAG, true, NULL, NONE}, /* bin/vola-update */
-	{"Screen", "Lock screen", "lockimage", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures */
+	{LOCK, "Picture", "lockimage", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures */
 };
-static const char *const pages[] = {"Appearance", "Desktop", MOUSE, "Screen", "Sound", "Network", "About"};
+static const char *const pages[] = {"Appearance", BAR, "Displays", LOCK, MOUSE, "Sound", "Network", "About"};
 
 /* --- the files ---------------------------------------------------------------- */
 
@@ -694,13 +696,13 @@ static gboolean login_switched(GtkSwitch *sw, gboolean on, gpointer data)
 /* What a page has besides the settings in opts[]. */
 static void add_extras(GtkWidget *page, const char *name)
 {
-	if (!strcmp(name, "Desktop") && g_file_test("/usr/local/sbin/autologin", G_FILE_TEST_EXISTS)) {
+	if (!strcmp(name, LOCK) && g_file_test("/usr/local/sbin/autologin", G_FILE_TEST_EXISTS)) {
 		GtkWidget *sw = gtk_switch_new();
 		gtk_switch_set_active(GTK_SWITCH(sw), login_is_on());
 		g_signal_connect(sw, "state-set", G_CALLBACK(login_switched), NULL);
 		row(page, "Log in automatically", sw);
 	}
-	if (!strcmp(name, "Screen")) {
+	if (!strcmp(name, "Displays")) {
 		char *line = output_of("brightnessctl -m");
 		int percent = parse_brightness(line);
 		if (percent >= 0) /* only where there is a backlight */
@@ -730,6 +732,9 @@ static void add_extras(GtkWidget *page, const char *name)
 		add_about(page, "Memory", output_of("awk '/^MemTotal/ { printf \"%.1f GB\\n\", $2 / 1048576 }' /proc/meminfo"));
 		add_about(page, "Disk, free", output_of("df -h / | awk 'NR == 2 { print $4 \" of \" $2 }'"));
 		add_button(page, "Updates", "Look for updates…", "vola-update");
+		/* -U: with an old list of packages there is nothing to upgrade. */
+		add_button(page, "Alpine's packages", "Upgrade…",
+			"foot sh -c 'doas apk upgrade -U; echo; echo \"Press Enter to close.\"; read -r _'");
 	}
 }
 
