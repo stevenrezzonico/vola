@@ -596,7 +596,7 @@ static void add_displays(GtkWidget *page)
 
 /* --- automatic login -------------------------------------------------------------
  * /usr/local/sbin/autologin (bin/autologin) changes /etc/inittab, as root. The switch
- * opens a terminal where doas asks for the password; no rule lets it pass without one. */
+ * opens vola-dialog, which takes the password for doas; no rule lets it pass without one. */
 
 static gboolean login_switched(GtkSwitch *sw, gboolean on, gpointer data);
 
@@ -608,7 +608,7 @@ static bool login_is_on(void)
 	return on;
 }
 
-/* The terminal closed: the switch shows what is true now (the password may have been wrong). */
+/* The password window closed: the switch shows what is true now (the password may have been wrong). */
 static void login_done(GPid pid, gint status, gpointer sw)
 {
 	g_spawn_close_pid(pid);
@@ -620,7 +620,10 @@ static void login_done(GPid pid, gint status, gpointer sw)
 
 static gboolean login_switched(GtkSwitch *sw, gboolean on, gpointer data)
 {
-	char *argv[] = {"foot", "-T", "Log in automatically", "-W", "64x6", "-e", "doas", "/usr/local/sbin/autologin", on ? "on" : "off", NULL};
+	char *argv[] = {"vola-dialog", "--text", on ? "Log in automatically" : "Ask for the password at the start",
+		"--detail", on ? "From the next start this computer opens your desktop without a password. Type your password to allow it."
+			: "Type your password to allow this change.",
+		"--doas", "/usr/local/sbin/autologin", on ? "on" : "off", NULL};
 	GPid pid;
 	if (g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &pid, NULL)) {
 		gtk_widget_set_sensitive(GTK_WIDGET(sw), FALSE);
@@ -636,7 +639,7 @@ static void add_extras(GtkWidget *page, const char *name)
 		GtkWidget *sw = gtk_switch_new();
 		gtk_switch_set_active(GTK_SWITCH(sw), login_is_on());
 		g_signal_connect(sw, "state-set", G_CALLBACK(login_switched), NULL);
-		row(page, "Log in automatically (asks for the password)", sw);
+		row(page, "Log in automatically", sw);
 	}
 	if (!strcmp(name, "Screen")) {
 		char *line = output_of("brightnessctl -m");

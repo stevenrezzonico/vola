@@ -159,6 +159,16 @@ Output: HDMI 1	61
 Input: Built-in Audio Analog Stereo  ●	55
 Mute microphone	mic" ] || fail "sound-menu rows"
 
+# session-end: nothing runs after Cancel; the main button runs the command.
+mkdir "$t/end"
+printf '#!/bin/sh\necho "$@" >>"%s/end/ran"\n' "$t" >"$t/end/doas"
+printf '#!/bin/sh\nexit "$ANSWER"\n' >"$t/end/vola-dialog"
+chmod +x "$t/end/doas" "$t/end/vola-dialog"
+ANSWER=1 PATH="$t/end:$PATH" sh bin/session-end shutdown
+[ ! -e "$t/end/ran" ] || fail "session-end ran after Cancel"
+ANSWER=0 PATH="$t/end:$PATH" sh bin/session-end restart
+[ "$(cat "$t/end/ran")" = reboot ] || fail "session-end restart should run doas reboot"
+
 # autologin on a copy of an inittab: on (twice), off; the other lines and one backup stay.
 d=$t/autologin; mkdir "$d"
 printf 'tty1::respawn:/sbin/getty 38400 tty1\ntty2::respawn:/sbin/getty 38400 tty2\n' >"$d/inittab"

@@ -305,6 +305,22 @@ stacksidebar separator {
   border-bottom: none;
 }
 
+/* ---- vola-dialog (src/vola-dialog.c): picture, heading, detail, field, buttons ---- */
+.vd-box {
+  padding: 18px 20px 12px 20px;
+}
+.vd-text {
+  font-weight: 600;
+}
+.vd-detail {
+  font-size: 0.9em;
+  color: #@muted@;
+}
+.vd-error {
+  font-size: 0.9em;
+  color: #@critical@;
+}
+
 /* ---- lists of places and files (file chooser) ---- */
 placessidebar row {
   border-radius: 6px;

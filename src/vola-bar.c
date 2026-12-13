@@ -1598,10 +1598,10 @@ static void menu_fill(int title, struct level *l)
 		item_run(l, "Lock Screen", "swaylock -f && wlopm --off \\* && sleep 1 && wlopm --on \\*");
 		snprintf(l->items[l->n - 1].shortcut, sizeof l->items[0].shortcut, "Super+L");
 		item_run(l, "Sleep", "doas zzz");
-		item_run(l, "Restart", "doas reboot");
-		item_run(l, "Shut Down", "doas poweroff");
+		item_run(l, "Restart…", "session-end restart");
+		item_run(l, "Shut Down…", "session-end shutdown");
 		item_sep(l);
-		item_run(l, "Log Out", "pkill -x vola-wm");
+		item_run(l, "Log Out…", "session-end logout");
 	} else if (title >= 2 && titles_dbus) {
 		menu_tell(titles[title - 2].id, false);
 		l->n = layout_fetch(titles[title - 2].id, l->items);
@@ -2187,6 +2187,14 @@ static void toplevel_app_id(void *data, struct zwlr_foreign_toplevel_handle_v1 *
 {
 	struct toplevel *t = data;
 	snprintf(t->app, sizeof t->app, "%s", app);
+	/* A message window (src/vola-dialog.c) is no application: no icon in the dock, no name
+	 * in the bar. It leaves the list here; toplevel_closed() frees it. */
+	for (struct toplevel **p = &toplevels; !strcmp(app, "vola-dialog") && *p; p = &(*p)->next) {
+		if (*p == t) {
+			*p = t->next;
+			break;
+		}
+	}
 }
 static void toplevel_output(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) {}
 static void toplevel_state(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_array *states)

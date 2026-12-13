@@ -120,7 +120,7 @@ bottom, in the centre. Both are drawn by `vola-bar`, one process.
 
 | Menu bar | Click |
 |---|---|
-| The Vola menu (the four-leaf clover at the far left) | About This Computer, System Settings, Applications, Lock Screen, Sleep, Restart, Shut Down, Log Out |
+| The Vola menu (the four-leaf clover at the far left) | About This Computer, System Settings, Applications, Lock Screen, Sleep, Restart, Shut Down, Log Out. The last three ask first, in a small window |
 | The application's name | New Window, Hide, Quit |
 | The menus after it | The application's own menus if it publishes them (Files does, and Firefox: File, Edit, View, History, Bookmarks, Tools, Help, with their submenus). For the others: File (New Window, Close Window) and Window (Minimize, Zoom, the list of windows) |
 | Bluetooth | Menu of devices (connect, disconnect, pair, power) |
@@ -179,7 +179,7 @@ in `~/.config/vola`:
 | Keyboard layout | as installed, or one of 14 layouts |
 | Brightness | a slider, where the machine has a backlight |
 | Volume, Mute | a slider and a switch for the default output |
-| Log in automatically | no password question on tty1 at the start. The switch opens a terminal that asks for your password. In a terminal: `doas autologin on` or `off`. Anyone who can switch the computer on then gets your session; the lock after idle time and tty2 still ask |
+| Log in automatically | no password question on tty1 at the start. The switch opens a window that asks for your password. In a terminal: `doas autologin on` or `off`. Anyone who can switch the computer on then gets your session; the lock after idle time and tty2 still ask |
 | Resolution, Scale | of each display: the sizes it lists; 100, 125, 150 or 200 %. Kept in `~/.config/vola/outputs` and set again at login |
 | On or off, Position | with two or more displays: each one on or off, and right of, left of, above or below the first |
 | Sound devices, Wi-Fi, Bluetooth | buttons that open those menus |
@@ -223,7 +223,7 @@ theme/palette.sh     the palette and fonts: the only place a colour is written
 theme/render.sh      renders home/ templates and the window buttons from the palette
 bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, launcher, appimage-sync, measure.sh, verify.sh
 icons/whitesur.sh    fetches and packs the WhiteSur icon theme (see Icons)
-src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus and the desktop background, one C program; vola-settings.c: the Settings window (GTK 3); vola-files.c: the file manager (GTK 3); vola-apps.c: the application grid; build.sh compiles them
+src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus and the desktop background, one C program; vola-settings.c: the Settings window (GTK 3); vola-files.c: the file manager (GTK 3); vola-apps.c: the application grid; vola-dialog.c: message, question and password windows, also for scripts (usage at the top of the file); build.sh compiles them
 test.sh              self-checks that need no Alpine system
 vm/                  the QEMU test VM (see below)
 docs/DECISIONS.md    deviations from the design and their reasons

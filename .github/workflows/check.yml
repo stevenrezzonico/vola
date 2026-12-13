@@ -31,3 +31,4 @@ jobs:
           sh src/build.sh vola-wm /tmp/vola-wm
           sh src/build.sh vola-settings /tmp/vola-settings
           sh src/build.sh vola-files /tmp/vola-files
+          sh src/build.sh vola-dialog /tmp/vola-dialog

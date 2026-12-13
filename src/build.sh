@@ -1,13 +1,13 @@
 #!/bin/sh
 # Compile one of our C programs and run its self-test.
 #
-# usage: build.sh vola-bar|vola-apps|vola-wm|vola-settings|vola-files OUT
+# usage: build.sh vola-bar|vola-apps|vola-wm|vola-settings|vola-files|vola-dialog OUT
 # Needs the packages of packages/build.list (install.sh adds them).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-name=${1:?usage: build.sh vola-bar|vola-apps|vola-wm|vola-settings|vola-files OUT}
-out=${2:?usage: build.sh vola-bar|vola-apps|vola-wm|vola-settings|vola-files OUT}
+name=${1:?usage: build.sh vola-bar|vola-apps|vola-wm|vola-settings|vola-files|vola-dialog OUT}
+out=${2:?usage: build.sh vola-bar|vola-apps|vola-wm|vola-settings|vola-files|vola-dialog OUT}
 wp=/usr/share/wayland-protocols
 wlr=/usr/share/wlr-protocols/unstable
 # Client code for the Wayland protocols the bar and the grid speak. xdg-shell and tablet are
@@ -40,6 +40,12 @@ vola-files)
 	# The file manager: GTK 3; it publishes its menus with libdbusmenu and tells the compositor where.
 	libs="gtk+-3.0 dbusmenu-glib-0.4 wayland-client"
 	client="$here/protocols/appmenu.xml"
+	flags="-Wno-deprecated-declarations"
+	;;
+vola-dialog)
+	# Messages, questions and the password window: GTK 3 again.
+	libs="gtk+-3.0"
+	client=
 	flags="-Wno-deprecated-declarations"
 	;;
 *) echo "build.sh: no such program: $name" >&2; exit 1 ;;

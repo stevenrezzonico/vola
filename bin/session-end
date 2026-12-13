@@ -1,0 +1,20 @@
+#!/bin/sh
+# Ask first, then restart, shut down or log out. The Vola menu and the desktop menu run it.
+#
+# usage: session-end restart|shutdown|logout
+set -eu
+
+detail="Applications that are open close without a question."
+case ${1:-} in
+restart) text="Restart this computer now?" button=Restart icon=system-reboot ;;
+shutdown) text="Shut down this computer now?" button="Shut Down" icon=system-shutdown ;;
+logout) text="Log out now?" button="Log Out" icon=system-log-out ;;
+*) echo "usage: session-end restart|shutdown|logout" >&2; exit 2 ;;
+esac
+# The main button answers with status 0; Cancel, Esc and the close button do not.
+vola-dialog --icon "$icon" --text "$text" --detail "$detail" --button "$button" --button Cancel || exit 0
+case $1 in
+restart) exec doas reboot ;;
+shutdown) exec doas poweroff ;;
+logout) exec pkill -x vola-wm ;;
+esac

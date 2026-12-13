@@ -69,8 +69,8 @@ undo() {
 done
 undo /usr/local/sbin/usb-mount
 undo /usr/local/sbin/autologin
-for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock appimage-sync launcher desktop-menu \
-	vola-bar vola-apps vola-wm vola-settings vola-files; do
+for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock appimage-sync launcher desktop-menu session-end \
+	vola-bar vola-apps vola-wm vola-settings vola-files vola-dialog; do
 	undo "/usr/local/bin/$f"
 done
 # Files install.sh edited in place: back only when there is a backup, never removed.

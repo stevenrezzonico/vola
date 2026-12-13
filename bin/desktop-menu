@@ -24,7 +24,7 @@ Settings) exec vola-settings ;;
 # The same command as Super+L in wm.conf.
 Lock) swaylock -f && wlopm --off \* && sleep 1 && wlopm --on \* ;;
 Suspend) exec doas zzz ;;
-"Log out") exec pkill -x vola-wm ;;
-Restart) exec doas reboot ;;
-"Power off") exec doas poweroff ;;
+"Log out") exec session-end logout ;;
+Restart) exec session-end restart ;;
+"Power off") exec session-end shutdown ;;
 esac
