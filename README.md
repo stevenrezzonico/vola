@@ -293,7 +293,7 @@ theme/palette.sh     the palette and fonts: the only place a colour is written
 theme/render.sh      renders home/ templates and the window buttons from the palette
 bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, night-light, screenshot, appimage-sync, vola-update, measure.sh, verify.sh
 icons/whitesur.sh    fetches and packs the WhiteSur icon theme (see Icons)
-src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus, the desktop background and the files on it, one C program; vola-settings.c: the Settings window (GTK 3); vola-files.c: the file manager (GTK 3); vola-apps.c: the application grid; vola-dialog.c: message, question and password windows, also for scripts (usage at the top of the file); build.sh compiles them
+src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c with the parts in bar/: the menu bar, the dock, their menus, the desktop background and the files on it, the lists of Wi-Fi, Bluetooth and sound, the search field, one C program; vola.h: how the bar and the grid read the settings; vola-settings.c: the Settings window (GTK 3); vola-files.c: the file manager (GTK 3); vola-apps.c: the application grid; vola-dialog.c: message, question and password windows, also for scripts (usage at the top of the file); build.sh compiles them
 test.sh              self-checks that need no Alpine system
 vm/                  the QEMU test VM (see below)
 docs/DECISIONS.md    deviations from the design and their reasons

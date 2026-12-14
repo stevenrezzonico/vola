@@ -35,6 +35,7 @@
 #include <xkbcommon/xkbcommon.h>
 #include "cursor-shape-v1.h"
 #include "wlr-layer-shell-unstable-v1.h"
+#include "vola.h"
 
 /* Logical pixels; the output scale is applied when drawing. */
 enum { CELL_W = 136, CELL_H = 128, ICON = 72, EDGE = 48, FIELD_W = 260, FIELD_H = 30, FIELD_Y = 12, MAX_COLS = 8, MAX_ROWS = 5, MAX_THEMES = 8 };
@@ -785,8 +786,9 @@ static const struct wl_registry_listener registry_listener = {global_add, global
 
 static struct rgb colour(const char *hex)
 {
-	unsigned long v = strtoul(hex, NULL, 16);
-	return (struct rgb){(v >> 16 & 255) / 255.0, (v >> 8 & 255) / 255.0, (v & 255) / 255.0};
+	unsigned rgb[3];
+	vola_rgb(hex, rgb);
+	return (struct rgb){rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0};
 }
 
 /* The bar's configuration: the grid takes its font and four of its colours. */
@@ -797,13 +799,8 @@ static void load_config(const char *path)
 		perror(path);
 		die("no configuration; run user.sh");
 	}
-	char line[256];
-	while (fgets(line, sizeof line, f)) {
-		line[strcspn(line, "\n")] = 0;
-		char *value = strchr(line, ' ');
-		if (line[0] == '#' || !value)
-			continue;
-		*value++ = 0;
+	char line[256], *value;
+	while (vola_conf_next(f, line, sizeof line, &value)) {
 		if (!strcmp(line, "font"))
 			snprintf(cfg.font, sizeof cfg.font, "%s", value);
 		else if (!strcmp(line, "font_size"))
@@ -1039,13 +1036,7 @@ int main(int argc, char **argv)
 	if (!napps)
 		die("app-menu --list gave no application");
 	char path[512];
-	const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
-	if (argc > 1)
-		snprintf(path, sizeof path, "%s", argv[1]);
-	else if (xdg && xdg[0])
-		snprintf(path, sizeof path, "%s/vola/bar.conf", xdg);
-	else
-		snprintf(path, sizeof path, "%s/.config/vola/bar.conf", home ? home : "");
+	vola_conf_path(path, sizeof path, argc > 1 ? argv[1] : NULL);
 	load_config(path);
 
 	display = wl_display_connect(NULL);
