@@ -1497,7 +1497,7 @@ static void menu_tell(int item, bool chosen)
 }
 
 /* The titles beside the application's name: its own menus if it publishes them, else
- * File and, with a window, Window. */
+ * File and Window. The desktop has none: its menu is under its name. */
 static void titles_update(void)
 {
 	static struct item got[MAXITEM];
@@ -1510,10 +1510,9 @@ static void titles_update(void)
 		titles[ntitles++].id = got[i].id;
 	}
 	titles_dbus = ntitles > 0;
-	if (!titles_dbus) {
+	if (!titles_dbus && active_window()) {
 		strcpy(titles[ntitles++].label, "File");
-		if (active_window())
-			strcpy(titles[ntitles++].label, "Window");
+		strcpy(titles[ntitles++].label, "Window");
 	}
 	dirty = true;
 }
@@ -1646,7 +1645,7 @@ static void menu_fill(int title, struct level *l)
 	} else if (title >= 2 && titles_dbus) {
 		menu_tell(titles[title - 2].id, false);
 		l->n = layout_fetch(titles[title - 2].id, l->items);
-	} else if (!w) { /* the desktop: its name's menu and File are the same */
+	} else if (!w) { /* the desktop */
 		item_run(l, "New Files Window", "vola-files");
 		item_run(l, "New Terminal Window", "foot");
 	} else if (title == 1) {

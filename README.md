@@ -204,7 +204,7 @@ in `~/.config/vola`:
 | Dark mode | on, off |
 | Accent colour | blue, purple, pink, orange, green, graphite, or "Custom…": any colour, from a colour window |
 | Text on accent colour | automatic (dark on a bright colour), white, black |
-| Background | colours (four of them running into each other, light or dark with the mode), plain colour, one of Vola's five pictures (Peaks, Dunes, Night, Glow, Ember), a PNG or JPEG from `~/Pictures`, or one from anywhere through "Choose a file…" (scaled to cover the screen) |
+| Background | colours (four of them running into each other, light or dark with the mode), plain colour, one of Vola's five pictures (Peaks, Dunes, Night, Glow, Ember), a PNG or JPEG from `~/Pictures/Wallpapers`, or one from anywhere through "Choose a file…" (scaled to cover the screen) |
 | Window shadows | on or off |
 | Font, Text size | Inter or Nimbus Sans; small, normal, large |
 | Dock size | small, medium, large (icons of 40, 48, 64 pixels) |
@@ -212,7 +212,7 @@ in `~/.config/vola`:
 | 12-hour clock, Date, Date separator | on or off; none, `Thu 31 Dec`, `Thu Dec 31`, `31/12/2026`, `12/31/2026`, `2026-12-31`; for the dates made of numbers a slash, dot, dash or space |
 | Time zone | as the system, or a region and a city. The bar follows at once, other programs at the next login (`~/.config/vola/timezone`, exported as `TZ`) |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
-| Lock screen, Picture | plain colour (light or dark with the mode), or a picture behind the password ring: one of Vola's five, a PNG or JPEG from `~/Pictures`, or one from anywhere through "Choose a file…" |
+| Lock screen, Picture | plain colour (light or dark with the mode), or a picture behind the password ring: one of Vola's five, a PNG or JPEG from `~/Pictures/Wallpapers`, or one from anywhere through "Choose a file…" |
 | Battery percentage in the bar | on: the charge as a number beside the battery; off: the battery alone |
 | Do not disturb | notifications off (critical ones, such as low battery, still show) |
 | Pointer speed | five steps |

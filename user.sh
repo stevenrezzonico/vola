@@ -32,7 +32,7 @@ backup=$HOME/.vola-backup/${VOLA_BACKUP:-$(date +%Y%m%d-%H%M%S)}
 	# the other icon theme, or from an icon of Vola's own that is new now.
 	case $f in .local/share/icons/* | .config/gtk-3.0/settings.ini) rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/vola/dock" ;; esac
 done
-mkdir -p "$HOME/Pictures" # the screenshot key bindings save here
+mkdir -p "$HOME/Pictures/Wallpapers" # screenshots go to Pictures; Settings lists the pictures of Wallpapers as backgrounds
 # theme-toggle runs this script again and needs to know where it is.
 mkdir -p "$HOME/.config/vola"
 echo "$here" >"$HOME/.config/vola/source"

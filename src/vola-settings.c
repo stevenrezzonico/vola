@@ -50,7 +50,7 @@ static const struct opt opts[] = {
 	{"Appearance", "Dark mode", "mode", "dark", FLAG, false, NULL, THEME},
 	{"Appearance", "Accent colour", "accent", "blue", CHOICE, false, ACCENTS, THEME},
 	{"Appearance", "Text on accent colour", "accenttext", "auto", CHOICE, false, "Automatic\tauto\nWhite\twhite\nBlack\tblack", THEME},
-	{"Appearance", "Background", "wallpaper", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures */
+	{"Appearance", "Background", "wallpaper", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures/Wallpapers */
 	{"Appearance", "Window shadows", "shadows", "no", FLAG, true, NULL, THEME},
 	{"Appearance", "Font", "font", "inter", CHOICE, false, FONTS, THEME},
 	{"Appearance", "Text size", "size", "normal", CHOICE, false, SIZES, THEME},
@@ -313,7 +313,7 @@ static int by_name(gconstpointer a, gconstpointer b)
 	return g_strcmp0(*(char *const *)a, *(char *const *)b);
 }
 
-/* "Colours", "Plain colour" and the pictures of ~/Pictures and its folders, as choices. */
+/* "Colours", "Plain colour" and the pictures of a folder and its folders, as choices. */
 static void add_pictures(GString *list, const char *dir, int depth)
 {
 	GDir *d = g_dir_open(dir, 0, NULL);
@@ -358,7 +358,8 @@ static void add_option(GtkWidget *page, const struct opt *o)
 	GString *pictures = NULL;
 	const char *choices = o->choices;
 	if (!choices) {
-		char *dir = g_build_filename(g_get_home_dir(), "Pictures", NULL);
+		/* A folder of their own: ~/Pictures also takes the screenshots, which are no backgrounds. */
+		char *dir = g_build_filename(g_get_home_dir(), "Pictures", "Wallpapers", NULL);
 		/* The desktop draws its colours itself; the lock screen has one colour or a picture. */
 		pictures = g_string_new(strcmp(o->file, "lockimage") ? "Colours\tnone\nPlain colour\tplain" : "Plain colour\tnone");
 		/* Vola's own pictures first (wallpapers/ of the copy user.sh ran from), then the user's. */
@@ -381,7 +382,7 @@ static void add_option(GtkWidget *page, const struct opt *o)
 		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), tab + 1, *l);
 		listed |= !strcmp(tab + 1, now);
 	}
-	if (!listed) { /* a value set by hand, or a picture from outside ~/Pictures: its name */
+	if (!listed) { /* a value set by hand, or a picture from outside ~/Pictures/Wallpapers: its name */
 		char *base = pictures ? g_path_get_basename(now) : g_strconcat(strcmp(o->file, "accent") ? "" : "#", now, NULL);
 		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), now, base);
 		g_free(base);
