@@ -190,6 +190,8 @@ connected. The part under the pointer is highlighted. A click on the date and ti
 the month: `<` and `>` go a month back and on, a click on the month's name comes back to this month. Its
 week starts on Sunday where the date is written with the month first, otherwise on Monday.
 
+![The calendar under the date and time](docs/screenshots/68-calendar.png)
+
 Settings is a window (`vola-settings`, GTK 3; Super+I, System Settings in the Vola menu, or the dock) with a page per
 subject. It runs only while it is open. A change takes effect at once, and each setting is one small file
 in `~/.config/vola`:
