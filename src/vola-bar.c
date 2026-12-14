@@ -2353,6 +2353,13 @@ static void draw_cal(void)
  * every piece of work on the files (open, rename, trash, take a drop), each in a short
  * run of its own, so no code here can delete or overwrite a file.
  *
+ * A click chooses a file, with Shift or Control one more; a drag over the empty desktop
+ * pulls a frame open that chooses what it touches. The chosen files can be dragged to
+ * another place of the desktop, which is kept (the file "desktop" beside bar.conf), into
+ * a folder, onto the Trash, or to another program. While the desktop was the last thing
+ * clicked it has the keyboard: Enter opens, F2 renames, Delete moves to the Trash,
+ * Control+A chooses all, Escape none.
+ *
  * Each icon is a small surface on the background; its picture is sent once and let go
  * here, so the icons cost this process no memory but their names. A file's name can hold
  * any byte: it never goes through a shell (run()), and what another program drops is
@@ -2362,12 +2369,15 @@ enum {
 	DESK_ICON = 48, DESK_W = 96, DESK_H = 94, DESK_EDGE = 10, DESK_LINE = 16, MAXDESK = 128,
 	DESK_TEXT = 64 * 1024, /* the most that is read of a list of files or of a drop */
 	DESK_MENU = 1000, /* menu.title of a file's menu: no title of the bar */
+	DESK_CELLS = 4096, /* the most places a screen has */
 };
 
 struct file {
 	char name[256]; /* in ~/Desktop */
 	char picture[200]; /* a PNG file of vola-files; empty: none */
 	bool folder, chosen, dirty;
+	bool kept; /* chosen before the frame was pulled open */
+	int col, row; /* its cell: columns from the right edge, rows from the top */
 	int x, y; /* its cell's left top corner on the screen, logical */
 	struct wl_surface *surface;
 	struct wl_subsurface *sub;
@@ -2389,7 +2399,16 @@ static struct {
 	uint32_t press_serial;
 	int last; /* the file of the last click, for the second one that opens it */
 	uint32_t last_time;
-} desk = {.wd = -1, .list_fd = -1, .press = -1, .last = -1};
+	int held; /* the file a drag of ours began on, -1 for none */
+	int held_x, held_y; /* from the pointer to the middle of that file's cell */
+	bool band; /* the left button is held on the empty desktop: a move pulls the frame open */
+	int band_x, band_y; /* where it went down */
+	struct wl_surface *band_surface; /* the frame: one see-through pixel, stretched */
+	struct wl_subsurface *band_sub;
+	struct wp_viewport *band_view;
+	struct wl_buffer *band_buffer;
+} desk = {.wd = -1, .list_fd = -1, .press = -1, .last = -1, .held = -1};
+static uint32_t mods; /* the modifier keys held while the desktop has the keyboard: 1 Shift, 4 Control */
 
 /* A drag over one of our surfaces, a drag of our own, and a drop that is being read. */
 static struct {
@@ -2403,6 +2422,7 @@ static struct {
 	struct wl_data_offer *reading;
 	int fd; /* the dropped list comes from here; -1: no drop is being read */
 	int64_t until; /* a program that never sends it is not waited for after this */
+	int drop_x, drop_y; /* where it was let go */
 	char to[660]; /* the folder the drop goes to; empty: the Trash */
 	char text[DESK_TEXT];
 	size_t len;
@@ -2444,16 +2464,42 @@ static int run(char *const argv[], bool answer)
 	return fd[0];
 }
 
-/* Where the i-th file goes on a w x h screen: in columns from the right edge, each filled
- * from the top, between the bar and bottom pixels kept free for the dock. false: no room. */
-static bool desk_cell(int i, int w, int h, int bottom, int *x, int *y)
+/* The places for files on a w x h screen: columns counted from the right edge, rows from
+ * the top, between the bar and bottom pixels kept free for the dock. A cell's number is
+ * col * rows + row, so the numbers run down the first column, then down the next. */
+static void desk_grid(int w, int h, int bottom, int *cols, int *rows)
 {
-	int rows = (h - HEIGHT - bottom - 2 * DESK_EDGE) / DESK_H, cols = (w - 2 * DESK_EDGE) / DESK_W;
-	if (rows < 1 || i / rows >= cols)
-		return false;
-	*x = w - DESK_EDGE - (i / rows + 1) * DESK_W;
-	*y = HEIGHT + DESK_EDGE + i % rows * DESK_H;
-	return true;
+	*rows = (h - HEIGHT - bottom - 2 * DESK_EDGE) / DESK_H;
+	*cols = (w - 2 * DESK_EDGE) / DESK_W;
+	if (*rows < 1 || *cols < 1)
+		*rows = *cols = 0;
+	while (*cols * *rows > DESK_CELLS)
+		--*cols;
+}
+static void desk_cell(int col, int row, int w, int *x, int *y)
+{
+	*x = w - DESK_EDGE - (col + 1) * DESK_W;
+	*y = HEIGHT + DESK_EDGE + row * DESK_H;
+}
+/* The cell at a place of the screen; beside the grid, the nearest one. */
+static int desk_cell_at(int x, int y, int w, int cols, int rows)
+{
+	int col = (w - DESK_EDGE - x) / DESK_W, row = (y - HEIGHT - DESK_EDGE) / DESK_H;
+	col = col < 0 ? 0 : col >= cols ? cols - 1 : col;
+	row = row < 0 ? 0 : row >= rows ? rows - 1 : row;
+	return col * rows + row;
+}
+/* The cell a file gets: the wanted one if it is free, else the first free one; -1 when
+ * all are taken. The cell is marked as taken. */
+static int cell_take(unsigned char *taken, int cells, int want)
+{
+	if (want < 0 || want >= cells || taken[want])
+		for (want = 0; want < cells && taken[want];)
+			want++;
+	if (want >= cells)
+		return -1;
+	taken[want] = 1;
+	return want;
 }
 
 /* The file at this place of the screen, -1 for none. The cell's side margins are not it. */
@@ -2552,7 +2598,7 @@ static void desk_label(struct buffer *b, const char *text, int top, int s, bool 
 	if (!text[0])
 		return;
 	if (chosen) {
-		rounded(b, x - 5 * s, top, w + 10 * s, DESK_LINE * s, 4 * s, &cfg.accent);
+		rounded(b, x - 4 * s, top, w + 8 * s, DESK_LINE * s, 4 * s, &cfg.accent);
 	} else {
 		for (size_t i = 0; i < sizeof shade_at / sizeof shade_at[0]; i++) {
 			pixman_color_t shade = alpha((pixman_color_t){0, 0, 0, 0xffff}, shade_at[i][2]);
@@ -2568,7 +2614,7 @@ static void desk_label(struct buffer *b, const char *text, int top, int s, bool 
 static void draw_file(const struct file *f, struct wl_surface *surface, int s, bool chosen, int dx, int dy)
 {
 	struct buffer pair[2] = {0}, *b = buffer_get(pair, DESK_W * s, DESK_H * s);
-	int k = DESK_ICON * s, ix = (b->w - k) / 2, iy = 6 * s, size = 0, max = (DESK_W - 14) * s;
+	int k = DESK_ICON * s, ix = (b->w - k) / 2, iy = 6 * s, size = 0, max = (DESK_W - 8) * s;
 	fill(b, PIXMAN_OP_SRC, 0, 0, b->w, b->h, &(pixman_color_t){0});
 	if (chosen) {
 		pixman_color_t plate = alpha((pixman_color_t){0x8000, 0x8000, 0x8000, 0xffff}, 40);
@@ -2620,6 +2666,51 @@ static void draw_desk(void)
 	}
 }
 
+static void band_end(void)
+{
+	desk.band = false;
+	if (!desk.band_surface)
+		return;
+	wp_viewport_destroy(desk.band_view);
+	wl_subsurface_destroy(desk.band_sub);
+	wl_surface_destroy(desk.band_surface);
+	wl_buffer_destroy(desk.band_buffer);
+	desk.band_surface = NULL;
+	if (desk.out && desk.out->bg)
+		wl_surface_commit(desk.out->bg);
+}
+
+/* The grid of the screen with the files. */
+static void desk_now(int *cols, int *rows)
+{
+	desk_grid(desk.w, desk.h, cfg.hide ? 0 : dock_panel_h() + DOCK_EDGE + 4, cols, rows);
+}
+
+/* Keep where the files are: a line "column row name" for each. more: files that are about
+ * to arrive (paths), which get the cell at and the ones after it if those are free. */
+static void desk_save(char *more[], int nmore, int at)
+{
+	char path[600];
+	unsigned char taken[DESK_CELLS] = {0};
+	int cols, rows;
+	desk_now(&cols, &rows);
+	snprintf(path, sizeof path, "%sdesktop", cfg.dir);
+	FILE *f = rows ? fopen(path, "w") : NULL;
+	if (!f)
+		return;
+	for (int i = 0; i < desk.n; i++) {
+		fprintf(f, "%d %d %s\n", desk.files[i].col, desk.files[i].row, desk.files[i].name);
+		taken[desk.files[i].col * rows + desk.files[i].row] = 1;
+	}
+	for (int i = 0; i < nmore; i++) {
+		const char *name = strrchr(more[i], '/');
+		int cell = name && name[1] && !strchr(name, '\n') ? cell_take(taken, cols * rows, at + i) : -1;
+		if (cell >= 0)
+			fprintf(f, "%d %d %s\n", cell / rows, cell % rows, name + 1);
+	}
+	fclose(f);
+}
+
 static void desk_clear(void)
 {
 	for (int i = 0; i < desk.n; i++) {
@@ -2627,7 +2718,8 @@ static void desk_clear(void)
 		wl_surface_destroy(desk.files[i].surface);
 	}
 	desk.n = 0;
-	desk.press = desk.last = -1;
+	desk.press = desk.last = desk.held = -1;
+	band_end();
 }
 
 /* Ask vola-files for the folder's files and their pictures. It is not waited for: the
@@ -2654,7 +2746,8 @@ static int by_name(const void *a, const void *b)
 }
 
 /* The answer is complete: lines "d or f, tab, name, tab, picture". Put the files on the
- * screen in the order of their names; a file that was chosen stays chosen. */
+ * screen: one that was given a place has it, the others fill the free places in the order
+ * of their names. A file that was chosen stays chosen. */
 static void desk_fill(void)
 {
 	char *lines[MAXDESK];
@@ -2673,13 +2766,38 @@ static void desk_fill(void)
 	desk_clear();
 	if (!desk.out || !desk.out->bg || !subcompositor)
 		return;
-	int bottom = cfg.hide ? 0 : dock_panel_h() + DOCK_EDGE + 4;
+	int cols, rows, want[MAXDESK];
+	unsigned char taken[DESK_CELLS] = {0};
+	char path[600], line[400];
+	desk_now(&cols, &rows);
+	for (int i = 0; i < n; i++)
+		want[i] = -1;
+	snprintf(path, sizeof path, "%sdesktop", cfg.dir);
+	FILE *places = fopen(path, "r");
+	while (places && fgets(line, sizeof line, places)) {
+		int col = -1, row = -1, at = 0;
+		if (sscanf(line, "%d %d%n", &col, &row, &at) < 2 || line[at] != ' ' || col < 0 || row < 0 || col >= cols || row >= rows)
+			continue;
+		const char *name = line + at + 1;
+		size_t len = strcspn(name, "\n");
+		for (int i = 0; i < n && !taken[col * rows + row]; i++)
+			if (want[i] < 0 && len == strcspn(lines[i] + 2, "\t") && !strncmp(name, lines[i] + 2, len)) {
+				want[i] = col * rows + row;
+				taken[want[i]] = 1;
+			}
+	}
+	if (places)
+		fclose(places);
 	for (int i = 0; i < n; i++) {
 		struct file *f = &desk.files[desk.n];
 		char *name = lines[i] + 2, *picture = strchr(name, '\t');
 		*picture++ = 0;
-		if (strlen(name) >= sizeof f->name || !desk_cell(desk.n, desk.w, desk.h, bottom, &f->x, &f->y))
-			continue; /* shortcut: a file the screen has no room for, or past the first MAXDESK, is not shown; it is in Files */
+		int cell = strlen(name) >= sizeof f->name ? -1 : want[i] >= 0 ? want[i] : cell_take(taken, cols * rows, -1);
+		if (cell < 0)
+			continue;
+		f->col = cell / rows;
+		f->row = cell % rows;
+		desk_cell(f->col, f->row, desk.w, &f->x, &f->y); /* shortcut: a file the screen has no room for, or past the first MAXDESK, is not shown; it is in Files */
 		strcpy(f->name, name);
 		snprintf(f->picture, sizeof f->picture, "%s", strlen(picture) < sizeof f->picture ? picture : "");
 		f->folder = lines[i][0] == 'd';
@@ -2725,7 +2843,11 @@ static void desk_place(void)
 		desk_clear();
 		desk.out = o;
 		wl_surface_set_input_region(o->bg, NULL);
+		if (zwlr_layer_shell_v1_get_version(shell) >= 4) /* a click on the desktop gives it the keys */
+			zwlr_layer_surface_v1_set_keyboard_interactivity(o->bg_layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
 	}
+	if (desk.w != o->w || desk.h != o->h)
+		desk_clear(); /* their cells are of the old size */
 	desk.w = o->w;
 	desk.h = o->h;
 	desk_list();
@@ -2771,10 +2893,101 @@ static void desk_run(const char *verb, const char *to)
 /* A line of a file's menu. */
 static void desk_act(int what)
 {
-	if (what == 3)
+	char path[600];
+	snprintf(path, sizeof path, "%sdesktop", cfg.dir);
+	if (what == 3) {
 		run((char *[]){"vola-files", desk.dir, NULL}, false);
-	else
+	} else if (what == 4) { /* forget the places: the files line up by name again */
+		unlink(path);
+		desk_list();
+	} else {
 		desk_run(what == 0 ? "open" : what == 1 ? "rename" : "trash", NULL);
+	}
+}
+
+/* A key, while the desktop has the keyboard. */
+static void desk_key(uint32_t key)
+{
+	int chosen = 0;
+	for (int i = 0; i < desk.n; i++)
+		chosen += desk.files[i].chosen;
+	if (key == KEY_DELETE)
+		desk_run("trash", NULL);
+	else if (key == KEY_ENTER || key == KEY_KPENTER)
+		desk_run("open", NULL);
+	else if (key == KEY_F2 && chosen == 1)
+		desk_run("rename", NULL);
+	else if (key == KEY_ESC)
+		desk_choose(-1);
+	else if (key == KEY_A && (mods & 4))
+		for (int i = 0; i < desk.n; i++) {
+			desk.files[i].dirty |= !desk.files[i].chosen;
+			desk.files[i].chosen = true;
+		}
+}
+
+/* The chosen files were let go on the desktop itself: the held one goes to the cell under
+ * it and the others keep their distance from it; one whose cell is taken, or off the
+ * screen, gets the first free cell. */
+static void desk_move(int x, int y)
+{
+	int cols, rows;
+	unsigned char taken[DESK_CELLS] = {0};
+	desk_now(&cols, &rows);
+	if (desk.held < 0 || desk.held >= desk.n || !rows)
+		return;
+	for (int i = 0; i < desk.n; i++)
+		if (!desk.files[i].chosen)
+			taken[desk.files[i].col * rows + desk.files[i].row] = 1;
+	int to = desk_cell_at(x + desk.held_x, y + desk.held_y, desk.w, cols, rows);
+	int by_col = to / rows - desk.files[desk.held].col, by_row = to % rows - desk.files[desk.held].row;
+	for (int i = 0; i < desk.n; i++) {
+		struct file *f = &desk.files[i];
+		int col = f->col + by_col, row = f->row + by_row;
+		int cell = f->chosen ? cell_take(taken, cols * rows, col >= 0 && col < cols && row >= 0 && row < rows ? col * rows + row : -1) : -1;
+		if (cell < 0)
+			continue;
+		f->col = cell / rows;
+		f->row = cell % rows;
+		desk_cell(f->col, f->row, desk.w, &f->x, &f->y);
+		wl_subsurface_set_position(f->sub, f->x, f->y);
+	}
+	wl_surface_commit(desk.out->bg);
+	desk_save(NULL, 0, 0);
+}
+
+/* The frame that a drag over the empty desktop pulls open, from where the button went down
+ * to the pointer: the files it touches are chosen, with those that were chosen before
+ * when Shift or Control was held. */
+static void desk_band(void)
+{
+	int x0 = desk.band_x < pointer_x ? desk.band_x : pointer_x, x1 = desk.band_x + pointer_x - x0;
+	int y0 = desk.band_y < pointer_y ? desk.band_y : pointer_y, y1 = desk.band_y + pointer_y - y0;
+	for (int i = 0; i < desk.n; i++) {
+		struct file *f = &desk.files[i];
+		bool in = f->kept || (f->x + 8 < x1 && f->x + DESK_W - 8 > x0 && f->y < y1 && f->y + DESK_H > y0);
+		f->dirty |= in != f->chosen;
+		f->chosen = in;
+	}
+	if (!desk.band_surface) {
+		desk.band_surface = wl_compositor_create_surface(compositor);
+		desk.band_sub = wl_subcompositor_get_subsurface(subcompositor, desk.band_surface, desk.out->bg);
+		wl_subsurface_set_desync(desk.band_sub);
+		struct wl_region *none = wl_compositor_create_region(compositor);
+		wl_surface_set_input_region(desk.band_surface, none);
+		wl_region_destroy(none);
+		desk.band_view = wp_viewporter_get_viewport(viewporter, desk.band_surface);
+		/* the accent colour at 30%, premultiplied */
+		desk.band_buffer = wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(pixel_manager,
+			(uint32_t)(cfg.accent.red * 0x10001ull * 30 / 100), (uint32_t)(cfg.accent.green * 0x10001ull * 30 / 100),
+			(uint32_t)(cfg.accent.blue * 0x10001ull * 30 / 100), (uint32_t)(0xffffffffull * 30 / 100));
+	}
+	wl_subsurface_set_position(desk.band_sub, x0, y0);
+	wp_viewport_set_destination(desk.band_view, x1 - x0 + 1, y1 - y0 + 1);
+	wl_surface_attach(desk.band_surface, desk.band_buffer, 0, 0);
+	wl_surface_damage_buffer(desk.band_surface, 0, 0, 1, 1);
+	wl_surface_commit(desk.band_surface);
+	wl_surface_commit(desk.out->bg); /* the place takes effect with the parent */
 }
 
 /* Our files leave on a drag: the pointer carries the picture of the held one, and the
@@ -2820,6 +3033,9 @@ static void desk_drag(void)
 	dnd.icon = wl_compositor_create_surface(compositor);
 	wl_data_device_start_drag(data_device, dnd.source, desk.out->bg, dnd.icon, desk.press_serial);
 	draw_file(f, dnd.icon, desk.out->scale, false, f->x - desk.press_x, f->y - desk.press_y);
+	desk.held = desk.press;
+	desk.held_x = f->x - desk.press_x + DESK_W / 2;
+	desk.held_y = f->y - desk.press_y + DESK_H / 2;
 	desk.press = -1;
 }
 
@@ -2897,8 +3113,8 @@ static void device_motion(void *data, struct wl_data_device *dev, uint32_t time,
 	drop_answer();
 }
 /* Let go over the desktop, a folder on it, or the Trash. Our own files are known, and go
- * at once (on the desktop itself they are at home already); another program's list is
- * asked for and read as it comes (drop_read()). */
+ * at once (on the desktop itself, to their new places); another program's list is asked
+ * for and read as it comes (drop_read()). */
 static void device_drop(void *data, struct wl_data_device *dev)
 {
 	const char *to = drop_target();
@@ -2908,6 +3124,8 @@ static void device_drop(void *data, struct wl_data_device *dev)
 	} else if (dnd.source) {
 		if (strcmp(to, desk.dir))
 			desk_run(to[0] ? "drop" : "trash", to[0] ? to : NULL);
+		else
+			desk_move(dnd.x, dnd.y);
 		wl_data_offer_finish(dnd.offer);
 		offer_drop();
 	} else if (dnd.fd >= 0 || pipe2(fd, O_CLOEXEC) < 0) {
@@ -2921,6 +3139,8 @@ static void device_drop(void *data, struct wl_data_device *dev)
 		dnd.offer = NULL;
 		dnd.len = 0;
 		dnd.until = now_ms() + 3000;
+		dnd.drop_x = dnd.x;
+		dnd.drop_y = dnd.y;
 		snprintf(dnd.to, sizeof dnd.to, "%s", to);
 	}
 }
@@ -2955,6 +3175,10 @@ static void drop_read(void)
 		argv[first++] = dnd.to;
 	int files = late || n != 0 ? 0 : uri_paths(dnd.text, argv + first, 256 - first);
 	argv[first + files] = NULL;
+	int cols, rows;
+	desk_now(&cols, &rows);
+	if (files && rows && !strcmp(dnd.to, desk.dir)) /* they get the place they were let go at */
+		desk_save(argv + first, files, desk_cell_at(dnd.drop_x, dnd.drop_y, desk.w, cols, rows));
 	if (files) {
 		run(argv, false);
 		wl_data_offer_finish(dnd.reading);
@@ -2963,16 +3187,25 @@ static void drop_read(void)
 	dnd.reading = NULL;
 }
 
-/* The desktop. Left click: choose a file; twice: open it. Held and moved: drag it, with
- * the other chosen ones. Right click: the file's menu, or beside the files the menu of
- * the desktop, which vola-wm opens on the screens that have no files. */
+/* The desktop. Left click: choose a file, with Shift or Control one more or one less;
+ * twice: open it. Held and moved: drag it, with the other chosen ones; beside the files,
+ * pull the frame open. Right click: the file's menu, or beside the files the menu of the
+ * desktop, which vola-wm opens on the screens that have no files. */
 static void click_desk(uint32_t button, uint32_t serial, uint32_t time)
 {
 	int i = desk_at(pointer_x, pointer_y);
+	bool more = mods & 5;
 	if (button != BTN_LEFT && button != BTN_RIGHT)
 		return;
-	if (i < 0 || !desk.files[i].chosen)
-		desk_choose(i); /* a click on one of several chosen files keeps them all, for the drag or the menu */
+	if (button == BTN_LEFT && more && i >= 0) {
+		desk.files[i].chosen ^= true;
+		desk.files[i].dirty = true;
+		desk.last = -1;
+		return;
+	}
+	/* a click on one of several chosen files keeps them all, for the drag or the menu */
+	if (i >= 0 ? !desk.files[i].chosen : !(more && button == BTN_LEFT))
+		desk_choose(i);
 	if (button == BTN_RIGHT && i >= 0) {
 		struct level *l = &menu.level[0];
 		int chosen = 0;
@@ -2986,6 +3219,7 @@ static void click_desk(uint32_t button, uint32_t serial, uint32_t time)
 		item_add(l, "Move to Trash", ACT_DESK)->id = 2;
 		item_sep(l);
 		item_add(l, "Show Desktop in Files", ACT_DESK)->id = 3;
+		item_add(l, "Line Up by Name", ACT_DESK)->id = 4;
 		menu.dbus = false;
 		menu_show(DESK_MENU, pointer_x, pointer_y);
 	} else if (button == BTN_RIGHT) {
@@ -3004,6 +3238,11 @@ static void click_desk(uint32_t button, uint32_t serial, uint32_t time)
 		desk.press_y = pointer_y;
 		desk.press_serial = serial;
 		desk.last_time = time;
+		desk.band = i < 0;
+		desk.band_x = pointer_x;
+		desk.band_y = pointer_y;
+		for (int k = 0; k < desk.n; k++)
+			desk.files[k].kept = desk.files[k].chosen;
 	}
 }
 
@@ -3096,6 +3335,8 @@ static void pointer_moved(void)
 	if (desk.press >= 0 && desk.out && pointer_surface == desk.out->bg &&
 			(abs(pointer_x - desk.press_x) > 6 || abs(pointer_y - desk.press_y) > 6))
 		desk_drag();
+	if (desk.band && desk.out && pointer_surface == desk.out->bg)
+		desk_band();
 }
 
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *surface,
@@ -3129,8 +3370,10 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
 {
 	if (state != WL_POINTER_BUTTON_STATE_PRESSED)
 		vol.drag = false;
-	if (state != WL_POINTER_BUTTON_STATE_PRESSED && button == BTN_LEFT)
+	if (state != WL_POINTER_BUTTON_STATE_PRESSED && button == BTN_LEFT) {
 		desk.press = -1;
+		band_end();
+	}
 	/* The dock's left click happens when the button comes up on the icon it went down on:
 	 * meanwhile the icon shows that it is held, and may be dragged to another place. */
 	if (state != WL_POINTER_BUTTON_STATE_PRESSED && button == BTN_LEFT && dock.press >= 0) {
@@ -3200,9 +3443,44 @@ static const struct wl_pointer_listener pointer_listener = {
 	pointer_frame, pointer_axis_source, pointer_axis_stop, pointer_axis_discrete,
 };
 
+/* The keyboard comes only to the desktop's files, after a click on the desktop. The keys
+ * are told by their numbers and the two modifiers by their fixed bits, so the keymap is
+ * not read: xkbcommon is not needed for six keys. */
+static void keyboard_keymap(void *data, struct wl_keyboard *k, uint32_t format, int32_t fd, uint32_t size)
+{
+	close(fd);
+}
+static void keyboard_enter(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *surface, struct wl_array *keys) {}
+static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial, struct wl_surface *surface)
+{
+	mods = 0;
+}
+static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key, uint32_t state)
+{
+	if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
+		desk_key(key);
+}
+static void keyboard_modifiers(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t held, uint32_t latched,
+		uint32_t locked, uint32_t group)
+{
+	mods = held;
+}
+static void keyboard_repeat(void *data, struct wl_keyboard *k, int32_t rate, int32_t delay) {}
+static const struct wl_keyboard_listener keyboard_listener = {
+	keyboard_keymap, keyboard_enter, keyboard_leave, keyboard_key, keyboard_modifiers, keyboard_repeat,
+};
+
 /* shortcut: mouse and touchpad only. A touchscreen needs a wl_touch listener here. */
 static void seat_capabilities(void *data, struct wl_seat *s, uint32_t caps)
 {
+	static struct wl_keyboard *keyboard;
+	if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard) {
+		keyboard = wl_seat_get_keyboard(s);
+		wl_keyboard_add_listener(keyboard, &keyboard_listener, NULL);
+	} else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && keyboard) {
+		wl_keyboard_destroy(keyboard);
+		keyboard = NULL;
+	}
 	if ((caps & WL_SEAT_CAPABILITY_POINTER) && !pointer) {
 		pointer = wl_seat_get_pointer(s);
 		wl_pointer_add_listener(pointer, &pointer_listener, NULL);
@@ -3818,13 +4096,22 @@ static void load_config(const char *path)
 static void self_test(void)
 {
 	/* the desktop: the first file at the top right under the bar, the next under it, then a column to the left */
-	int cx = 0, cy = 0;
-	assert(desk_cell(0, 1280, 800, 70, &cx, &cy) && cx == 1280 - DESK_EDGE - DESK_W && cy == HEIGHT + DESK_EDGE);
-	assert(desk_cell(1, 1280, 800, 70, &cx, &cy) && cx == 1280 - DESK_EDGE - DESK_W && cy == HEIGHT + DESK_EDGE + DESK_H);
-	int rows = (800 - HEIGHT - 70 - 2 * DESK_EDGE) / DESK_H;
-	assert(desk_cell(rows, 1280, 800, 70, &cx, &cy) && cx == 1280 - DESK_EDGE - 2 * DESK_W && cy == HEIGHT + DESK_EDGE);
-	assert(desk_cell(rows - 1, 1280, 800, 70, &cx, &cy) && cy + DESK_H <= 800 - 70);
-	assert(!desk_cell(rows * ((1280 - 2 * DESK_EDGE) / DESK_W), 1280, 800, 70, &cx, &cy) && !desk_cell(0, 1280, 100, 70, &cx, &cy));
+	int cx = 0, cy = 0, cols = 0, rows = 0;
+	desk_grid(1280, 800, 70, &cols, &rows);
+	assert(cols == 13 && rows == 7);
+	desk_cell(0, 0, 1280, &cx, &cy);
+	assert(cx == 1280 - DESK_EDGE - DESK_W && cy == HEIGHT + DESK_EDGE);
+	desk_cell(cols - 1, rows - 1, 1280, &cx, &cy);
+	assert(cx >= DESK_EDGE && cy + DESK_H <= 800 - 70);
+	assert(desk_cell_at(cx + 5, cy + 5, 1280, cols, rows) == cols * rows - 1 && desk_cell_at(1279, 0, 1280, cols, rows) == 0);
+	assert(desk_cell_at(0, 799, 1280, cols, rows) == cols * rows - 1 && desk_cell_at(1100, 140, 1280, cols, rows) == rows + 1);
+	desk_grid(1280, 100, 70, &cols, &rows);
+	assert(!cols && !rows);
+	desk_grid(100000, 100000, 0, &cols, &rows);
+	assert(cols * rows <= DESK_CELLS && rows > 0);
+	/* a file gets the cell it wants, the first free one when that is taken, none on a full screen */
+	unsigned char cells[4] = {1, 0, 0, 0};
+	assert(cell_take(cells, 4, 2) == 2 && cell_take(cells, 4, 2) == 1 && cell_take(cells, 4, -1) == 3 && cell_take(cells, 4, 9) == -1);
 	desk.n = 2;
 	desk.files[0].x = 100, desk.files[0].y = 50, desk.files[1].x = 100, desk.files[1].y = 50 + DESK_H;
 	assert(desk_at(140, 60) == 0 && desk_at(140, 50 + DESK_H) == 1 && desk_at(102, 60) == -1 && desk_at(300, 60) == -1);

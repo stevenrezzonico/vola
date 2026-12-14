@@ -768,6 +768,11 @@ static void view_focus(struct view *v)
 	wlr_scene_node_raise_to_top(&v->frame->node);
 	wl_list_remove(&v->link);
 	wl_list_insert(&views, &v->link);
+	/* A window that comes to the front takes the keys from a surface that has them only
+	 * because it was clicked (the desktop's files); not from a menu that asked for them all. */
+	if (keyboard_layer && keyboard_layer->surface->current.keyboard_interactive ==
+			ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND)
+		keyboard_layer = NULL;
 	update_focus();
 }
 

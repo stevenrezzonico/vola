@@ -109,7 +109,7 @@ fingers on the desktop, an on-screen keyboard.
 |---|---|
 | Super+Space | Launcher (fuzzel): type to filter, arrows or the wheel to move |
 | The first icon of the dock | Every application as a grid of icons over the whole screen. Click one to start it; click beside them or press Esc to close. Type to search by name (Enter starts the first one found, Esc empties the search). Arrows and Enter work too; the wheel or Page Down shows the next page |
-| Right click on the desktop | Menu: applications, web, files, terminal, settings, lock, suspend, log out, restart, power off |
+| Right click on the desktop | Menu: new folder, applications, web, files, terminal, settings, lock, suspend, log out, restart, power off |
 | Super+Return | Terminal (foot) |
 | Super+E | Files (`vola-files`) |
 | Super+I | Settings |
@@ -180,6 +180,22 @@ it (also Unpack Archive in the File menu). It runs only while a window is open.
 ![The file manager in dark mode](docs/screenshots/65-files-dark.png)
 
 ![Quick Look on a picture](docs/screenshots/67-files-quicklook.png)
+
+The files of `~/Desktop` are icons on the background of the first screen, from the top right corner down.
+A click chooses one, with Shift or Control one more; a drag over the empty desktop pulls a frame open that
+chooses what it touches. Two clicks, or Enter, open; a right click has Open, Rename, Move to Trash, Show
+Desktop in Files and Line Up by Name. F2 renames, Delete moves to the Trash, Control+A chooses all, Escape
+none: the desktop has the keyboard after a click on it, until a window is clicked or opens. The chosen files
+can be dragged to another place of the desktop, which is kept (`~/.config/vola/desktop`), into a folder on
+it, onto the Trash of the dock, and into a window of Files or of another program; files dragged out of
+Files land where they are let go. A new file takes the first free place. The bar draws the icons (no
+process is added, and the bar grows by about 0.1 MB); `vola-files` is started for a moment to make their
+pictures and for every piece of work on a file, so what is there already is asked about as in its window.
+Limits: the first screen only; at most 128 files, and no more than the screen has places for (the others
+are in Files); a file that is renamed takes a free place; copy and paste, Quick Look and Get Info are in
+Files (Show Desktop in Files).
+
+![Files on the desktop, four of them chosen](docs/screenshots/69-desktop-files.png)
 
 A dot under an icon marks a running application; the name shows over the icon under the pointer. Running
 applications that are not kept in the dock are added at its right while they run. The kept ones are listed
@@ -268,7 +284,7 @@ theme/palette.sh     the palette and fonts: the only place a colour is written
 theme/render.sh      renders home/ templates and the window buttons from the palette
 bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, night-light, screenshot, launcher, appimage-sync, vola-update, measure.sh, verify.sh
 icons/whitesur.sh    fetches and packs the WhiteSur icon theme (see Icons)
-src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus and the desktop background, one C program; vola-settings.c: the Settings window (GTK 3); vola-files.c: the file manager (GTK 3); vola-apps.c: the application grid; vola-dialog.c: message, question and password windows, also for scripts (usage at the top of the file); build.sh compiles them
+src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus, the desktop background and the files on it, one C program; vola-settings.c: the Settings window (GTK 3); vola-files.c: the file manager (GTK 3); vola-apps.c: the application grid; vola-dialog.c: message, question and password windows, also for scripts (usage at the top of the file); build.sh compiles them
 test.sh              self-checks that need no Alpine system
 vm/                  the QEMU test VM (see below)
 docs/DECISIONS.md    deviations from the design and their reasons
