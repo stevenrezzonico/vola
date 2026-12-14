@@ -149,9 +149,11 @@ compile=
 for p in vola-bar vola-apps vola-wm vola-settings vola-files vola-dialog; do
 	b=/usr/local/bin/$p
 	# Its self-test fails when a library it was linked to is gone (a new Alpine release).
-	# Its parts: src/vola.h, and for the bar the files of src/bar.
+	# Its parts: for the bar the files of src/bar, for the bar and the grid src/vola.h.
+	case $p in vola-bar) parts="$here/src/vola.h $here/src/bar" ;; vola-apps) parts="$here/src/vola.h" ;; *) parts= ;; esac
+	# shellcheck disable=SC2086 # two paths
 	if [ -f "$b" ] && [ ! "$here/src/$p.c" -nt "$b" ] && [ ! "$here/src/build.sh" -nt "$b" ] &&
-		[ -z "$(find "$here/src/vola.h" "$here/src/${p#vola-}" -newer "$b" 2>/dev/null)" ] &&
+		{ [ -z "$parts" ] || [ -z "$(find $parts -type f -newer "$b" 2>/dev/null)" ]; } &&
 		[ ! "$here/protocols/appmenu.xml" -nt "$b" ] && "$b" --test >/dev/null 2>&1; then
 		: # compiled by an earlier run, source unchanged
 	else
@@ -176,6 +178,7 @@ if [ -n "$compile" ]; then
 		for p in $compile; do
 			sh "$here/src/build.sh" "$p" "$tmp" || die "$p did not compile"
 			place "/usr/local/bin/$p" 755
+			touch "/usr/local/bin/$p" # one that came out the same is not replaced: without this it would stay older than its source
 		done
 		apk del -q .vola-build
 		building=
