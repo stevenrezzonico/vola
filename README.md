@@ -1,7 +1,7 @@
 # Vola
 
 A very light Wayland desktop to install on top of Alpine Linux (x86_64): a small compositor, a macOS-style menu bar
-and dock, and an application grid of its own, with foot, fuzzel, mako, pipewire and iwd.
+and dock, a search field and an application grid of its own, with foot, mako, pipewire and iwd.
 No display manager, no elogind, no polkit, no NetworkManager.
 
 It is a set of package lists, configuration and four scripts, `setup.sh` (the whole install in one command), `install.sh`, `user.sh` and `uninstall.sh`; there is no
@@ -107,7 +107,7 @@ fingers on the desktop, an on-screen keyboard.
 
 | Keys | Action |
 |---|---|
-| Super+Space | Launcher (fuzzel): type to filter, arrows or the wheel to move |
+| Super+Space | Search: a field in the upper middle of the screen. Type a part of an application's name; arrows or Tab choose, Enter starts, Esc or a click beside it closes. The bar draws it (`vola-bar --show search`) |
 | The first icon of the dock | Every application as a grid of icons over the whole screen. Click one to start it; click beside them or press Esc to close. Type to search by name (Enter starts the first one found, Esc empties the search). Arrows and Enter work too; the wheel or Page Down shows the next page |
 | Right click on the desktop | As in the Finder: New Folder, Paste, Get Info, Change Wallpaper, Clean Up by Name; on a file, the menu a window of Files has for it. Lock, sleep, restart and the rest are in the Vola menu of the bar |
 | Super+Return | Terminal (foot) |
@@ -202,6 +202,14 @@ A dot under an icon marks a running application; the name shows over the icon un
 applications that are not kept in the dock are added at its right while they run. The kept ones are listed
 in `~/.config/vola/dock`, one application id per line (the name of its `.desktop` file).
 
+![The search field with two applications found](docs/screenshots/70-search.png)
+
+A click on the Wi-Fi or the Bluetooth icon, or a right click on the volume, opens its list as a menu of the
+bar: the networks (the one in use is ticked; choosing it disconnects), the paired devices, the outputs and
+inputs. `bin/wifi-menu`, `bin/bt-menu` and `bin/sound-menu` give the lines and do what is chosen; Settings
+opens the same lists with `vola-bar --show wifi-menu` and so on. A new network's password is asked in a small
+window.
+
 A menu opens where the pointer is. A click anywhere outside a menu closes it. The Wi-Fi icon shows the signal
 in four steps, the battery icon the charge in ten, and the Bluetooth icon is bright while a device is
 connected. The part under the pointer is highlighted. A click on the date and time opens a calendar of
@@ -283,7 +291,7 @@ system/              files for /etc, mirroring their paths
 home/                templates for ~, mirroring their paths
 theme/palette.sh     the palette and fonts: the only place a colour is written
 theme/render.sh      renders home/ templates and the window buttons from the palette
-bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, night-light, screenshot, launcher, appimage-sync, vola-update, measure.sh, verify.sh
+bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, night-light, screenshot, appimage-sync, vola-update, measure.sh, verify.sh
 icons/whitesur.sh    fetches and packs the WhiteSur icon theme (see Icons)
 src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus, the desktop background and the files on it, one C program; vola-settings.c: the Settings window (GTK 3); vola-files.c: the file manager (GTK 3); vola-apps.c: the application grid; vola-dialog.c: message, question and password windows, also for scripts (usage at the top of the file); build.sh compiles them
 test.sh              self-checks that need no Alpine system

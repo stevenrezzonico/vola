@@ -12,10 +12,9 @@ libpng
 libjpeg-turbo
 
 # On demand
-# vola-apps (src/) is compiled against these two; GTK and fuzzel need them too
+# vola-apps (src/) is compiled against these two; GTK needs them too
 librsvg
 pango
-fuzzel
 foot
 mako
 grim

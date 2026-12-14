@@ -19,7 +19,7 @@ server=
 own=
 flags=
 case $name in
-vola-bar) libs="fcft pixman-1 wayland-client libpng libjpeg dbus-1" ;;
+vola-bar) libs="fcft pixman-1 wayland-client libpng libjpeg dbus-1 xkbcommon" ;;
 vola-apps) libs="librsvg-2.0 pangocairo wayland-client xkbcommon" ;;
 vola-wm)
 	# The compositor: wlroots has the protocol code, its headers want these server headers.

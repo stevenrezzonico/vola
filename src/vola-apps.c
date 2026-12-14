@@ -7,7 +7,8 @@
  * the font from the bar's configuration, the icons from the Vola icon theme and the
  * themes it inherits.
  *
- * usage: vola-apps [CONFIG]    vola-apps --icons    vola-apps --dock PIXELS ID...    vola-apps --test
+ * usage: vola-apps [CONFIG]    vola-apps --icons    vola-apps --dock PIXELS ID...    vola-apps --search PIXELS
+ *        vola-apps --test
  * --icons prints, for each entry, the icon file that would be drawn.
  * --dock is for the dock (src/vola-bar.c), which must not link librsvg: for each application
  * id it prints the id, the name, the command and a PNG of the icon, with tabs between.
@@ -941,6 +942,32 @@ static void desktop_entry(const char *id, char *name, char *exec, char *icon, si
 
 /* One line per id: id, name, command, PNG file (empty if the theme has no icon). The
  * pictures are kept in ~/.cache/vola/dock and drawn only once. */
+/* --search: every application with its command and a PNG of its icon, px pixels wide, for
+ * the bar's search field. The pictures are kept as the grid's are. */
+static int search_entries(int px)
+{
+	if (px < 16 || px > 512)
+		return 2;
+	add_theme("Vola", 0);
+	load_apps();
+	for (int i = 0; i < napps; i++) {
+		char flat[200], file[1024], out[900] = "";
+		snprintf(flat, sizeof flat, "%s", apps[i].icon);
+		for (char *p = flat; *p; p++) /* an AppImage names a file, not an icon of the theme */
+			if (*p == '/')
+				*p = '_';
+		if (flat[0])
+			snprintf(out, sizeof out, "%s/grid-%s-%d.png", cache_dir(), flat, px);
+		if (out[0] && access(out, R_OK) != 0) {
+			cairo_surface_t *s = resolve(apps[i].icon, file, sizeof file) ? load_icon(file, px) : NULL;
+			if (!s || cairo_surface_write_to_png(s, out) != CAIRO_STATUS_SUCCESS)
+				out[0] = 0;
+		}
+		printf("%s\t%s\t%s\n", apps[i].name, apps[i].cmd, out);
+	}
+	return 0;
+}
+
 static int dock_entries(int px, int n, char **ids)
 {
 	const char *dir = cache_dir();
@@ -994,6 +1021,8 @@ int main(int argc, char **argv)
 	}
 	if (argc > 3 && !strcmp(argv[1], "--dock"))
 		return dock_entries(atoi(argv[2]), argc - 3, argv + 3);
+	if (argc > 2 && !strcmp(argv[1], "--search"))
+		return search_entries(atoi(argv[2]));
 	bool icons = argc > 1 && !strcmp(argv[1], "--icons");
 	if (!icons && !alone())
 		return 0;

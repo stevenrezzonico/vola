@@ -124,7 +124,7 @@ put() {
 done
 put "$here/bin/usb-mount" /usr/local/sbin/usb-mount 755
 put "$here/bin/autologin" /usr/local/sbin/autologin 755
-for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock night-light screenshot appimage-sync launcher session-end vola-update; do
+for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock night-light screenshot appimage-sync session-end vola-update; do
 	put "$here/bin/$f" "/usr/local/bin/$f" 755
 done
 # The installed release, for Settings and vola-update: "0." and the number of commits, which
@@ -134,6 +134,15 @@ if commits=$(git -C "$here" rev-list --count HEAD 2>/dev/null); then
 	echo "0.$commits" >"$tmp"
 	place /etc/vola-release 644
 fi
+# fuzzel drew the search field and the lists of the status items until 14 December 2026;
+# the bar draws them now (docs/DECISIONS.md).
+if apk info -e fuzzel >/dev/null 2>&1; then
+	echo "remove fuzzel"
+	run apk del -q fuzzel
+fi
+for f in launcher desktop-menu; do # they started fuzzel
+	[ ! -e "/usr/local/bin/$f" ] || { echo "remove /usr/local/bin/$f"; run rm -f "/usr/local/bin/$f"; }
+done
 # The compositor, the bar and the application grid are C programs of our own (src/).
 # They are compiled here, and the compiler removed again.
 compile=

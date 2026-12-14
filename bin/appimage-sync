@@ -1,7 +1,7 @@
 #!/bin/sh
 # AppImage launcher: every *.AppImage file in ~/Applications gets an entry in the launcher
 # and in the right-click application list; the entry goes when the file goes.
-# Runs each time the launcher or that list opens (bin/launcher, bin/app-menu): no watcher.
+# Runs each time the launcher or that list opens (bin/app-menu): no watcher.
 #
 # AppImages are built for glibc and Alpine uses musl. gcompat lets simple ones run; many
 # others will not start. They run with the user's full rights, like any downloaded program.

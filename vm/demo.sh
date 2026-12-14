@@ -23,7 +23,7 @@ notify-send "Battery low" "15% remaining"
 notify-send -u critical "Critical" "Urgent notifications get this border"
 sleep 1
 grim /tmp/demo-windows.png
-fuzzel &
+vola-bar --show search
 sleep 3
 grim /tmp/demo.png
 pkill -x vola-wm

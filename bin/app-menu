@@ -1,7 +1,7 @@
 #!/bin/sh
-# Application list for the application grid (src/vola-apps.c): name, command, icon name,
-# with tabs between.
-# Reads the same .desktop files as fuzzel, so a new package shows up at once.
+# Application list for the application grid and the bar's search field (src/vola-apps.c):
+# name, command, icon name, with tabs between.
+# Reads the .desktop files each time, so a new package shows up at once.
 # Runs only while the grid opens. Arguments: directories to read instead of the defaults.
 [ "${1:-}" != --list ] || shift # the only form there is; the grid still names it
 [ $# -gt 0 ] || appimage-sync 2>/dev/null || true
