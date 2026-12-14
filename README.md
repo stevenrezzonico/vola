@@ -165,11 +165,17 @@ two views and a search field at the top, Favourites and Locations at the left (U
 with an eject button), the folder in the middle, and at the bottom the path to it, each part a button.
 The folder shows as icons (Ctrl+1) or as a list (Ctrl+2) with name, date, size and kind; a click on a
 column's header sorts by it, a second click turns the order. The view is kept for the next window
-(`~/.config/vola/filesview`). The window's title is the folder's name. Its menus, File, Edit, View and Go, are in the menu
+(`~/.config/vola/filesview`). The window's title is the folder's name. A picture shows itself in place of
+an icon. Space shows the chosen file without opening it (the picture, the start of a text, or a large
+icon), Ctrl+I its kind, size, place, date, owner and access; a folder's size is added up while the window
+is open. Files can be dragged from one window into another, or in from another program: within one disk
+they move, to another disk they are copied. Its menus, File, Edit, View and Go, are in the menu
 bar. It copies and moves in the background, asks before it replaces a file, and deletes by moving to the
 Trash (`~/.local/share/Trash`; Empty Trash is in the File menu). It runs only while a window is open.
 
 ![The file manager in dark mode](docs/screenshots/65-files-dark.png)
+
+![Quick Look on a picture](docs/screenshots/67-files-quicklook.png)
 
 A dot under an icon marks a running application; the name shows over the icon under the pointer. Running
 applications that are not kept in the dock are added at its right while they run. The kept ones are listed

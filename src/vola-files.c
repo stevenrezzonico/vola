@@ -230,8 +230,7 @@ static GdkPixbuf *icon_named(GIcon *icon, int px)
 	return pix;
 }
 
-/* shortcut: every file shows the icon of its kind; pictures get no thumbnail. Add one
- * (scaled in a thread, kept in ~/.cache/thumbnails) when the owner misses it. */
+/* The icon of a file's kind; a picture gets its own after the folder is read (thumbs_run). */
 static GIcon *icon_of(GFileInfo *info, gboolean folder)
 {
 	static const char *const special[][2] = {
@@ -287,6 +286,58 @@ static void update_status(void)
 	g_free(text);
 }
 
+/* A picture shows itself, not the icon of its kind: scaled in a thread once the folder is
+ * read, so a folder of photographs opens as fast as any other and fills in after.
+ * shortcut: nothing is kept on disk and only the first THUMBS_MAX pictures of a folder get
+ * one (about 5 MB of memory at most); keep them in ~/.cache/thumbnails when a folder of
+ * photographs fills in too slowly. */
+enum { THUMBS_MAX = 300 };
+static GPtrArray *thumbs; /* GFile: the pictures of the folder that is being read */
+struct thumb { GFile *file; GdkPixbuf *big, *small; GCancellable *stop; };
+
+static gboolean thumb_show(gpointer data)
+{
+	struct thumb *t = data;
+	GtkTreeModel *m = GTK_TREE_MODEL(store);
+	GtkTreeIter it;
+	for (gboolean more = !g_cancellable_is_cancelled(t->stop) && gtk_tree_model_get_iter_first(m, &it); more;
+		more = gtk_tree_model_iter_next(m, &it)) {
+		GFile *f;
+		gtk_tree_model_get(m, &it, COL_FILE, &f, -1);
+		gboolean same = g_file_equal(f, t->file);
+		g_object_unref(f);
+		if (same) {
+			gtk_list_store_set(store, &it, COL_ICON, t->big, COL_SMALL, t->small, -1);
+			break;
+		}
+	}
+	g_object_unref(t->file);
+	g_object_unref(t->big);
+	g_object_unref(t->small);
+	g_object_unref(t->stop);
+	g_free(t);
+	return G_SOURCE_REMOVE;
+}
+static void thumbs_run(GTask *task, gpointer source, gpointer data, GCancellable *stop)
+{
+	GPtrArray *files = data;
+	for (guint i = 0; i < files->len && !g_cancellable_is_cancelled(stop); i++) {
+		char *path = g_file_get_path(files->pdata[i]);
+		GdkPixbuf *big = path ? gdk_pixbuf_new_from_file_at_scale(path, ICON_PX, ICON_PX, TRUE, NULL) : NULL;
+		g_free(path);
+		if (!big)
+			continue; /* a kind gdk-pixbuf cannot read keeps its icon */
+		struct thumb *t = g_new(struct thumb, 1);
+		int w = gdk_pixbuf_get_width(big) * SMALL_PX / ICON_PX, h = gdk_pixbuf_get_height(big) * SMALL_PX / ICON_PX;
+		t->file = g_object_ref(files->pdata[i]);
+		t->big = big;
+		t->small = gdk_pixbuf_scale_simple(big, MAX(w, 1), MAX(h, 1), GDK_INTERP_BILINEAR);
+		t->stop = g_object_ref(stop);
+		g_idle_add(thumb_show, t);
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
 static void files_ready(GObject *source, GAsyncResult *result, gpointer data)
 {
 	GFileEnumerator *e = G_FILE_ENUMERATOR(source);
@@ -297,6 +348,13 @@ static void files_ready(GObject *source, GAsyncResult *result, gpointer data)
 			tell("This folder cannot be read.", error->message);
 		else if (!error)
 			update_status();
+		if (!error && thumbs && thumbs->len) {
+			GTask *task = g_task_new(NULL, loading, NULL, NULL);
+			g_task_set_task_data(task, thumbs, (GDestroyNotify)g_ptr_array_unref);
+			thumbs = NULL;
+			g_task_run_in_thread(task, thumbs_run);
+			g_object_unref(task);
+		}
 		g_clear_error(&error);
 		g_object_unref(e);
 		return;
@@ -317,6 +375,8 @@ static void files_ready(GObject *source, GAsyncResult *result, gpointer data)
 			COL_NAME, g_file_info_get_display_name(info), COL_FILE, f, COL_DIR, folder, COL_KEY, key,
 			COL_SIZE, folder ? (guint64)0 : (guint64)g_file_info_get_size(info),
 			COL_TIME, when ? g_date_time_to_unix(when) : (gint64)0, COL_KIND, kind, -1);
+		if (!folder && type && g_str_has_prefix(type, "image/") && thumbs && thumbs->len < THUMBS_MAX)
+			g_ptr_array_add(thumbs, g_object_ref(f));
 		if (when)
 			g_date_time_unref(when);
 		g_object_unref(icon);
@@ -349,6 +409,9 @@ static void load(void)
 		g_object_unref(loading);
 	}
 	loading = g_cancellable_new();
+	if (thumbs)
+		g_ptr_array_unref(thumbs);
+	thumbs = g_ptr_array_new_with_free_func(g_object_unref);
 	gtk_list_store_clear(store);
 	g_file_enumerate_children_async(dir,
 		"standard::name,standard::display-name,standard::type,standard::is-hidden,standard::fast-content-type,"
@@ -620,6 +683,289 @@ static void clip_received(GtkClipboard *c, GtkSelectionData *data, gpointer user
 		gtk_clipboard_clear(c); /* a second paste must not move them again */
 }
 
+/* --- drag and drop ---------------------------------------------------------- */
+
+/* Files dragged out of a window go as addresses; what is dropped on a window goes into its
+ * folder. As in the Finder, a drop moves within one disk and copies to another.
+ * shortcut: a drop goes into the open folder only, not into a folder under the pointer
+ * nor a place in the sidebar; transfer() needs a target folder for that. */
+static void drag_get(GtkWidget *w, GdkDragContext *ctx, GtkSelectionData *data, guint info, guint time, gpointer user)
+{
+	GList *files = chosen();
+	GPtrArray *uris = g_ptr_array_new_with_free_func(g_free);
+	for (GList *l = files; l; l = l->next)
+		g_ptr_array_add(uris, g_file_get_uri(l->data));
+	g_ptr_array_add(uris, NULL);
+	gtk_selection_data_set_uris(data, (char **)uris->pdata);
+	g_ptr_array_unref(uris);
+	g_list_free_full(files, g_object_unref);
+	g_signal_stop_emission_by_name(w, "drag-data-get"); /* the view's own handler knows only rows */
+}
+static gboolean drag_drop(GtkWidget *w, GdkDragContext *ctx, int x, int y, guint time, gpointer user)
+{
+	GdkAtom target = gtk_drag_dest_find_target(w, ctx, NULL);
+	if (target == GDK_NONE || busy || in_trash())
+		return FALSE;
+	gtk_drag_get_data(w, ctx, target, time);
+	return TRUE;
+}
+static char *disk_of(GFile *f)
+{
+	GFileInfo *info = g_file_query_info(f, G_FILE_ATTRIBUTE_ID_FILESYSTEM, G_FILE_QUERY_INFO_NONE, NULL, NULL);
+	char *id = info ? g_strdup(g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_ID_FILESYSTEM)) : NULL;
+	g_clear_object(&info);
+	return id;
+}
+struct drop { GList *files; gboolean move; };
+static gboolean drop_now(gpointer data) /* after the drag has ended: transfer() may ask */
+{
+	struct drop *d = data;
+	transfer(d->files, d->move);
+	g_free(d);
+	return G_SOURCE_REMOVE;
+}
+static void drag_received(GtkWidget *w, GdkDragContext *ctx, int x, int y, GtkSelectionData *data, guint info, guint time, gpointer user)
+{
+	char **uris = gtk_selection_data_get_uris(data), *here = disk_of(dir);
+	struct drop *d = g_new0(struct drop, 1);
+	d->move = TRUE;
+	for (char **u = uris; u && *u; u++) {
+		GFile *f = g_file_new_for_uri(*u);
+		char *there = g_file_is_native(f) ? disk_of(f) : NULL;
+		if (there) /* a file of this computer that exists; an address of the web is none */
+			d->files = g_list_append(d->files, g_object_ref(f));
+		d->move &= there && here && !strcmp(there, here);
+		g_free(there);
+		g_object_unref(f);
+	}
+	g_strfreev(uris);
+	g_free(here);
+	gtk_drag_finish(ctx, d->files != NULL, FALSE, time); /* never "delete": a move is done here */
+	if (d->files)
+		g_idle_add(drop_now, d);
+	else
+		g_free(d);
+}
+
+/* --- a look at a file (Space) and its facts (Ctrl+I) ------------------------ */
+
+static char *time_text(gint64 t)
+{
+	GDateTime *when = t ? g_date_time_new_from_unix_local(t) : NULL;
+	char *text = when ? g_date_time_format(when, "%e %b %Y, %H:%M") : g_strdup("");
+	if (when)
+		g_date_time_unref(when);
+	return text;
+}
+
+struct tally { guint64 bytes; guint items; };
+/* Add up what is in a folder. A link counts as one item; it is not followed. */
+static void tally_tree(GFile *f, GCancellable *stop, struct tally *t)
+{
+	GFileEnumerator *e = g_file_enumerate_children(f, "standard::name,standard::type,standard::size",
+		G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, stop, NULL);
+	for (GFileInfo *info; e && (info = g_file_enumerator_next_file(e, stop, NULL)); g_object_unref(info)) {
+		t->items++;
+		if (g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY) {
+			GFile *child = g_file_enumerator_get_child(e, info);
+			tally_tree(child, stop, t);
+			g_object_unref(child);
+		} else {
+			t->bytes += (guint64)g_file_info_get_size(info);
+		}
+	}
+	g_clear_object(&e);
+}
+static void tally_run(GTask *task, gpointer source, gpointer file, GCancellable *stop)
+{
+	struct tally *t = g_new0(struct tally, 1);
+	tally_tree(file, stop, t);
+	g_task_return_pointer(task, t, g_free);
+}
+static void tally_done(GObject *source, GAsyncResult *result, gpointer label)
+{
+	struct tally *t = g_task_propagate_pointer(G_TASK(result), NULL); /* NULL: the window was closed */
+	if (t) {
+		char *size = g_format_size(t->bytes), *text = g_strdup_printf("%s for %u items", size, t->items);
+		gtk_label_set_text(label, text);
+		g_free(text);
+		g_free(size);
+	}
+	g_free(t);
+	g_object_unref(label);
+}
+
+#define FACTS "standard::display-name,standard::type,standard::content-type,standard::size,standard::icon,time::modified,owner::user,access::can-write"
+
+/* A small window beside the main one; Esc or Space closes it. */
+static gboolean side_key(GtkWidget *w, GdkEventKey *e, gpointer data)
+{
+	if (e->keyval != GDK_KEY_Escape && e->keyval != GDK_KEY_space)
+		return FALSE;
+	gtk_widget_destroy(w);
+	return TRUE;
+}
+static GtkWidget *side_window(const char *title, GtkWidget **box)
+{
+	GtkWidget *w = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+	gtk_window_set_title(GTK_WINDOW(w), title);
+	gtk_window_set_transient_for(GTK_WINDOW(w), GTK_WINDOW(window));
+	gtk_window_set_destroy_with_parent(GTK_WINDOW(w), TRUE);
+	gtk_window_set_resizable(GTK_WINDOW(w), FALSE);
+	g_signal_connect(w, "key-press-event", G_CALLBACK(side_key), NULL);
+	*box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+	gtk_style_context_add_class(gtk_widget_get_style_context(*box), "vf-facts");
+	gtk_container_add(GTK_CONTAINER(w), *box);
+	return w;
+}
+static char *kind_of(GFileInfo *info)
+{
+	const char *type = g_file_info_get_content_type(info);
+	if (g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY)
+		return g_strdup("Folder");
+	return type ? g_content_type_get_description(type) : g_strdup("Document");
+}
+static GFileInfo *facts_of_chosen(GFile **file)
+{
+	GList *files = chosen();
+	*file = files ? g_object_ref(files->data) : NULL;
+	g_list_free_full(files, g_object_unref);
+	return *file ? g_file_query_info(*file, FACTS, G_FILE_QUERY_INFO_NONE, NULL, NULL) : NULL;
+}
+
+/* Space: the picture, the start of the text, or a large icon, with the main facts under it. */
+static void cmd_look(void)
+{
+	GFile *f;
+	GFileInfo *info = facts_of_chosen(&f);
+	if (info) {
+		gboolean folder = g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY;
+		const char *type = g_file_info_get_content_type(info);
+		char *path = g_file_get_path(f);
+		GtkWidget *box, *w = side_window(g_file_info_get_display_name(info), &box), *what = NULL;
+		gtk_window_set_modal(GTK_WINDOW(w), TRUE);
+		int pw, ph;
+		if (path && type && g_str_has_prefix(type, "image/") && gdk_pixbuf_get_file_info(path, &pw, &ph)) {
+			/* shortcut: read here, not in a thread; a very large picture holds the window a moment */
+			GdkPixbuf *pix = pw > 720 || ph > 480 ? gdk_pixbuf_new_from_file_at_scale(path, 720, 480, TRUE, NULL)
+				: gdk_pixbuf_new_from_file(path, NULL);
+			if (pix) {
+				what = gtk_image_new_from_pixbuf(pix);
+				g_object_unref(pix);
+			}
+		} else if (!folder && type && g_content_type_is_a(type, "text/plain")) {
+			char buf[16384];
+			gsize n = 0;
+			GFileInputStream *in = g_file_read(f, NULL, NULL);
+			if (in && g_input_stream_read_all(G_INPUT_STREAM(in), buf, sizeof buf, &n, NULL, NULL)) {
+				char *text = g_utf8_make_valid(buf, (gssize)n);
+				GtkWidget *page = gtk_text_view_new();
+				gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(page)), text, -1);
+				gtk_text_view_set_editable(GTK_TEXT_VIEW(page), FALSE);
+				gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(page), FALSE);
+				gtk_text_view_set_monospace(GTK_TEXT_VIEW(page), TRUE);
+				gtk_text_view_set_left_margin(GTK_TEXT_VIEW(page), 10);
+				gtk_text_view_set_top_margin(GTK_TEXT_VIEW(page), 8);
+				what = gtk_scrolled_window_new(NULL, NULL);
+				gtk_widget_set_size_request(what, 640, 400);
+				gtk_container_add(GTK_CONTAINER(what), page);
+				g_free(text);
+			}
+			g_clear_object(&in);
+		}
+		if (!what) {
+			what = gtk_image_new_from_gicon(g_file_info_get_icon(info), GTK_ICON_SIZE_DIALOG);
+			gtk_image_set_pixel_size(GTK_IMAGE(what), 128);
+		}
+		GDateTime *when = g_file_info_get_modification_date_time(info);
+		char *kind = kind_of(info), *size = g_format_size((guint64)g_file_info_get_size(info));
+		char *date = time_text(when ? g_date_time_to_unix(when) : 0);
+		char *line = folder ? g_strdup_printf("%s  ·  %s", kind, date) : g_strdup_printf("%s  ·  %s  ·  %s", kind, size, date);
+		GtkWidget *facts = gtk_label_new(line);
+		gtk_style_context_add_class(gtk_widget_get_style_context(facts), "dim-label");
+		gtk_box_pack_start(GTK_BOX(box), what, TRUE, TRUE, 0);
+		gtk_box_pack_start(GTK_BOX(box), facts, FALSE, FALSE, 0);
+		gtk_widget_show_all(w);
+		if (when)
+			g_date_time_unref(when);
+		g_free(line);
+		g_free(date);
+		g_free(size);
+		g_free(kind);
+		g_free(path);
+		g_object_unref(info);
+	}
+	g_clear_object(&f);
+}
+
+static GtkWidget *fact(GtkWidget *grid, int row, const char *name, const char *value)
+{
+	GtkWidget *n = gtk_label_new(name), *v = gtk_label_new(value);
+	gtk_style_context_add_class(gtk_widget_get_style_context(n), "dim-label");
+	gtk_widget_set_halign(n, GTK_ALIGN_END);
+	gtk_widget_set_halign(v, GTK_ALIGN_START);
+	gtk_label_set_max_width_chars(GTK_LABEL(v), 44);
+	gtk_label_set_ellipsize(GTK_LABEL(v), PANGO_ELLIPSIZE_MIDDLE);
+	gtk_grid_attach(GTK_GRID(grid), n, 0, row, 1, 1);
+	gtk_grid_attach(GTK_GRID(grid), v, 1, row, 1, 1);
+	return v;
+}
+/* Ctrl+I: what the file is. A folder's size is added up in a thread, and shown when known. */
+static void cmd_info(void)
+{
+	GFile *f;
+	GFileInfo *info = facts_of_chosen(&f);
+	if (info) {
+		gboolean folder = g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY;
+		char *title = g_strdup_printf("%s Info", g_file_info_get_display_name(info));
+		GtkWidget *box, *w = side_window(title, &box), *grid = gtk_grid_new();
+		GtkWidget *icon = gtk_image_new_from_gicon(g_file_info_get_icon(info), GTK_ICON_SIZE_DIALOG);
+		GtkWidget *name = gtk_label_new(NULL);
+		char *bold = g_markup_printf_escaped("<b>%s</b>", g_file_info_get_display_name(info));
+		gtk_label_set_markup(GTK_LABEL(name), bold);
+		gtk_label_set_max_width_chars(GTK_LABEL(name), 44);
+		gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
+		gtk_image_set_pixel_size(GTK_IMAGE(icon), ICON_PX);
+		gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+		gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+		GFile *parent = g_file_get_parent(f);
+		GDateTime *when = g_file_info_get_modification_date_time(info);
+		char *kind = kind_of(info), *size = g_format_size((guint64)g_file_info_get_size(info));
+		char *where = parent ? g_file_get_path(parent) : g_strdup("/"), *date = time_text(when ? g_date_time_to_unix(when) : 0);
+		const char *owner = g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_OWNER_USER);
+		fact(grid, 0, "Kind", kind);
+		GtkWidget *sized = fact(grid, 1, "Size", folder ? "Calculating…" : size);
+		fact(grid, 2, "Where", where);
+		fact(grid, 3, "Modified", date);
+		fact(grid, 4, "Owner", owner ? owner : "");
+		fact(grid, 5, "Access", g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE) ? "You can read and write" : "You can only read");
+		if (folder) {
+			GCancellable *stop = g_cancellable_new();
+			GTask *task = g_task_new(NULL, stop, tally_done, g_object_ref(sized));
+			g_task_set_task_data(task, g_object_ref(f), g_object_unref);
+			g_task_run_in_thread(task, tally_run);
+			g_object_unref(task);
+			g_signal_connect_swapped(w, "destroy", G_CALLBACK(g_cancellable_cancel), stop);
+			g_object_set_data_full(G_OBJECT(w), "stop", stop, g_object_unref);
+		}
+		gtk_box_pack_start(GTK_BOX(box), icon, FALSE, FALSE, 0);
+		gtk_box_pack_start(GTK_BOX(box), name, FALSE, FALSE, 0);
+		gtk_box_pack_start(GTK_BOX(box), grid, FALSE, FALSE, 0);
+		gtk_widget_show_all(w);
+		if (when)
+			g_date_time_unref(when);
+		g_clear_object(&parent);
+		g_free(date);
+		g_free(where);
+		g_free(size);
+		g_free(kind);
+		g_free(bold);
+		g_free(title);
+		g_object_unref(info);
+	}
+	g_clear_object(&f);
+}
+
 /* --- the commands of the menus ---------------------------------------------- */
 
 static void cmd_new_window(void)
@@ -817,6 +1163,8 @@ static const struct cmd {
 	{"File", "Open Terminal Here", 0, 0, cmd_terminal},
 	{"File", NULL, 0, 0, NULL},
 	{"File", "Open", GDK_KEY_o, GDK_CONTROL_MASK, cmd_open},
+	{"File", "Quick Look", GDK_KEY_space, 0, cmd_look},
+	{"File", "Get Info", GDK_KEY_i, GDK_CONTROL_MASK, cmd_info},
 	{"File", "Rename…", GDK_KEY_F2, 0, cmd_rename},
 	{"File", "Move to Trash", GDK_KEY_Delete, 0, cmd_trash},
 	{"File", "Empty Trash…", 0, 0, cmd_empty_trash},
@@ -931,6 +1279,10 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer data)
 		}
 		return FALSE;
 	}
+	if (key == GDK_KEY_Escape && gtk_entry_get_text_length(GTK_ENTRY(search))) { /* Esc ends a search from the folder too */
+		gtk_entry_set_text(GTK_ENTRY(search), "");
+		return TRUE;
+	}
 	if (busy)
 		return FALSE;
 	if (key == GDK_KEY_BackSpace && !mods) {
@@ -981,6 +1333,8 @@ static gboolean on_button(GtkWidget *w, GdkEventButton *e, gpointer data)
 		}
 		gtk_tree_path_free(path);
 		menu_add(menu, "Open", cmd_open);
+		menu_add(menu, "Quick Look", cmd_look);
+		menu_add(menu, "Get Info", cmd_info);
 		menu_add(menu, NULL, NULL);
 		menu_add(menu, "Cut", cmd_cut);
 		menu_add(menu, "Copy", cmd_copy);
@@ -1054,12 +1408,9 @@ static void cell_time(GtkTreeViewColumn *c, GtkCellRenderer *r, GtkTreeModel *m,
 {
 	gint64 t;
 	gtk_tree_model_get(m, it, COL_TIME, &t, -1);
-	GDateTime *when = t ? g_date_time_new_from_unix_local(t) : NULL;
-	char *text = when ? g_date_time_format(when, "%e %b %Y, %H:%M") : NULL;
-	g_object_set(r, "text", text ? text : "", NULL);
+	char *text = time_text(t);
+	g_object_set(r, "text", text, NULL);
 	g_free(text);
-	if (when)
-		g_date_time_unref(when);
 }
 /* A column of the list: its header sorts. "draw" fills the cell when the text is not a column. */
 static GtkTreeViewColumn *list_column(const char *name, int by, int text_column, GtkTreeCellDataFunc draw, int width)
@@ -1234,6 +1585,7 @@ static const char CSS[] =
 	".vf-view { padding: 10px; }"
 	".vf-view:selected { border-radius: 8px; background-color: alpha(@theme_selected_bg_color, 0.22); color: @theme_fg_color; }"
 	".vf-list { padding: 0 6px; outline-width: 0; }"
+	".vf-facts { padding: 16px 20px; }"
 	".vf-list:selected { background-color: alpha(@theme_selected_bg_color, 0.22); color: @theme_fg_color; }"
 	".vf-list header button { font-size: smaller; font-weight: normal; padding: 3px 8px; background: none;"
 	"  border: none; border-bottom: 1px solid @borders; box-shadow: none; opacity: 0.7; }"
@@ -1323,6 +1675,14 @@ static void build(void)
 	gtk_container_add(GTK_CONTAINER(list_scroll), list);
 
 	views = gtk_stack_new();
+	static const GtkTargetEntry uris[] = {{"text/uri-list", 0, 0}};
+	gtk_icon_view_enable_model_drag_source(GTK_ICON_VIEW(view), GDK_BUTTON1_MASK, uris, 1, GDK_ACTION_COPY | GDK_ACTION_MOVE);
+	gtk_tree_view_enable_model_drag_source(GTK_TREE_VIEW(list), GDK_BUTTON1_MASK, uris, 1, GDK_ACTION_COPY | GDK_ACTION_MOVE);
+	g_signal_connect(view, "drag-data-get", G_CALLBACK(drag_get), NULL);
+	g_signal_connect(list, "drag-data-get", G_CALLBACK(drag_get), NULL);
+	gtk_drag_dest_set(views, GTK_DEST_DEFAULT_MOTION | GTK_DEST_DEFAULT_HIGHLIGHT, uris, 1, GDK_ACTION_COPY | GDK_ACTION_MOVE);
+	g_signal_connect(views, "drag-drop", G_CALLBACK(drag_drop), NULL);
+	g_signal_connect(views, "drag-data-received", G_CALLBACK(drag_received), NULL);
 	gtk_stack_add_named(GTK_STACK(views), scroll, "icons");
 	gtk_stack_add_named(GTK_STACK(views), list_scroll, "list");
 	gtk_box_pack_start(GTK_BOX(columns), views, TRUE, TRUE, 0);
@@ -1390,6 +1750,13 @@ static void self_test(void)
 	p = g_file_get_basename(bare);
 	g_assert(!strcmp(p, "none copy"));
 	g_free(p);
+	struct tally sum = {0, 0}; /* a, c, two times in and deep, three files of three bytes */
+	tally_tree(root, NULL, &sum);
+	g_assert(sum.bytes == 9 && sum.items == 9);
+	char *never = time_text(0), *once = time_text(86400 * 365);
+	g_assert(!never[0] && strstr(once, "1971"));
+	g_free(never);
+	g_free(once);
 	g_assert(delete_tree(root, NULL) && !g_file_query_exists(root, NULL));
 	g_free(tmp);
 	g_print("vola-files: self-test passed\n");
