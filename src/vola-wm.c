@@ -1616,6 +1616,12 @@ static void cursor_button(struct wl_listener *listener, void *data)
 		return;
 	}
 	if (part == PART_SURFACE || part == PART_NONE || !v) {
+		/* Something over this surface went away (a menu that closed) and the pointer has not
+		 * moved since: the surface learns where the pointer is before it gets the press. */
+		if (part == PART_SURFACE && seat->pointer_state.focused_surface != surface && !seat->pointer_state.button_count) {
+			press_x = cursor->x - sx, press_y = cursor->y - sy;
+			wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
+		}
 		wlr_seat_pointer_notify_button(seat, e->time_msec, e->button, e->state);
 		return;
 	}

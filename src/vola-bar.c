@@ -110,6 +110,7 @@ struct output {
 	struct zwlr_layer_surface_v1 *bg_layer;
 	struct wp_viewport *bg_viewport;
 	struct wl_buffer *bg_buffer;
+	int w, h; /* logical; 0 until the background is configured */
 	struct output *next;
 };
 
@@ -139,13 +140,13 @@ struct seg {
 /* What a menu line does. ACT_DBUS: the application's own item, by its number. */
 enum act {
 	ACT_NONE, ACT_SHOW, ACT_NEW, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_CLOSE_ALL,
-	ACT_HIDE, ACT_RUN, ACT_PIN, ACT_UNPIN, ACT_DBUS,
+	ACT_HIDE, ACT_RUN, ACT_PIN, ACT_UNPIN, ACT_DBUS, ACT_DESK,
 };
 
 struct item {
 	char label[96], shortcut[24];
 	enum act act;
-	int id; /* ACT_DBUS: the item's number in the application's menu */
+	int id; /* ACT_DBUS: the item's number in the application's menu; ACT_DESK: what to do, see desk_act() */
 	struct toplevel *win;
 	char arg[160]; /* ACT_RUN: a shell command; ACT_NEW, ACT_PIN, ACT_UNPIN: an application id */
 	bool enabled, checked, separator, submenu;
@@ -185,6 +186,8 @@ static struct zwlr_foreign_toplevel_manager_v1 *toplevel_manager;
 static struct wp_single_pixel_buffer_manager_v1 *pixel_manager;
 static struct wp_viewporter *viewporter;
 static struct wp_cursor_shape_manager_v1 *cursor_manager;
+static struct wl_data_device_manager *data_manager;
+static struct wl_data_device *data_device;
 
 static struct output *outputs;
 static struct toplevel *toplevels;
@@ -815,29 +818,41 @@ static struct app *app_add(const char *id)
 	return a;
 }
 
-/* The icon as vola-apps drew it: a square PNG. Kept premultiplied, as pixman wants it. */
-static void app_icon(struct app *a, const char *path)
+/* The pixels of a square PNG file, premultiplied as pixman wants them; NULL if it is none.
+ * Free the result. */
+static uint32_t *png_square(const char *path, int *size)
 {
 	FILE *f = fopen(path, "rb");
 	if (!f)
-		return;
+		return NULL;
 	int w = 0, h = 0;
 	uint32_t *pixels = load_png(f, &w, &h);
 	fclose(f);
 	if (!pixels || w < 1 || w != h) {
 		free(pixels);
-		return;
+		return NULL;
 	}
 	for (int i = 0; i < w * h; i++) {
 		uint32_t p = pixels[i], al = p >> 24;
 		pixels[i] = al << 24 | ((p >> 16 & 255) * al / 255) << 16 | ((p >> 8 & 255) * al / 255) << 8 | (p & 255) * al / 255;
 	}
+	*size = w;
+	return pixels;
+}
+
+/* The icon as vola-apps drew it: a square PNG. */
+static void app_icon(struct app *a, const char *path)
+{
+	int w = 0;
+	uint32_t *pixels = png_square(path, &w);
+	if (!pixels)
+		return;
 	if (a->icon) {
 		pixman_image_unref(a->icon);
 		free(a->pixels);
 	}
 	a->pixels = pixels;
-	a->icon = pixman_image_create_bits_no_clear(PIXMAN_a8r8g8b8, w, h, pixels, w * 4);
+	a->icon = pixman_image_create_bits_no_clear(PIXMAN_a8r8g8b8, w, w, pixels, w * 4);
 	pixman_image_set_filter(a->icon, PIXMAN_FILTER_BILINEAR, NULL, 0);
 }
 
@@ -1988,12 +2003,14 @@ static void menu_motion(void)
 }
 
 /* Do what a menu line says. Windows may have closed since the menu opened. */
+static void desk_act(int what);
 static void act(const struct item *it)
 {
 	struct toplevel *w = is_window(it->win) ? it->win : NULL;
 	struct app *a = app_find(it->arg);
 	switch (it->act) {
 	case ACT_DBUS: menu_tell(it->id, true); break;
+	case ACT_DESK: desk_act(it->id); break;
 	case ACT_RUN: spawn(it->arg, false); break;
 	case ACT_NEW:
 		if (a == dock.apps)
@@ -2330,6 +2347,666 @@ static void draw_cal(void)
 	cal.dirty = false;
 }
 
+/* --- the desktop ------------------------------------------------------------
+ * The files of ~/Desktop, as icons on the first screen's background. This process only
+ * shows them and says what was done to them: vola-files draws their pictures and does
+ * every piece of work on the files (open, rename, trash, take a drop), each in a short
+ * run of its own, so no code here can delete or overwrite a file.
+ *
+ * Each icon is a small surface on the background; its picture is sent once and let go
+ * here, so the icons cost this process no memory but their names. A file's name can hold
+ * any byte: it never goes through a shell (run()), and what another program drops is
+ * taken apart strictly (uri_paths()). */
+
+enum {
+	DESK_ICON = 48, DESK_W = 96, DESK_H = 94, DESK_EDGE = 10, DESK_LINE = 16, MAXDESK = 128,
+	DESK_TEXT = 64 * 1024, /* the most that is read of a list of files or of a drop */
+	DESK_MENU = 1000, /* menu.title of a file's menu: no title of the bar */
+};
+
+struct file {
+	char name[256]; /* in ~/Desktop */
+	char picture[200]; /* a PNG file of vola-files; empty: none */
+	bool folder, chosen, dirty;
+	int x, y; /* its cell's left top corner on the screen, logical */
+	struct wl_surface *surface;
+	struct wl_subsurface *sub;
+};
+
+static struct {
+	char dir[400]; /* ~/Desktop */
+	int wd; /* its inotify watch; -1: there is no such folder, and no desktop */
+	struct output *out; /* the screen whose background has the icons */
+	int w, h; /* that screen, logical */
+	struct file files[MAXDESK];
+	int n;
+	int list_fd; /* the answer of "vola-files --desktop icons" that is being read; -1: none */
+	bool again; /* the folder changed while that ran */
+	char text[DESK_TEXT];
+	size_t len;
+	int press; /* the file the left button is held on, -1 for none */
+	int press_x, press_y;
+	uint32_t press_serial;
+	int last; /* the file of the last click, for the second one that opens it */
+	uint32_t last_time;
+} desk = {.wd = -1, .list_fd = -1, .press = -1, .last = -1};
+
+/* A drag over one of our surfaces, a drag of our own, and a drop that is being read. */
+static struct {
+	struct wl_data_offer *offer; /* the latest one announced */
+	bool files; /* it has text/uri-list */
+	struct wl_surface *surface; /* ours under the drag, or NULL */
+	int x, y;
+	uint32_t serial;
+	struct wl_data_source *source; /* our own drag, while it lasts */
+	struct wl_surface *icon;
+	struct wl_data_offer *reading;
+	int fd; /* the dropped list comes from here; -1: no drop is being read */
+	int64_t until; /* a program that never sends it is not waited for after this */
+	char to[660]; /* the folder the drop goes to; empty: the Trash */
+	char text[DESK_TEXT];
+	size_t len;
+} dnd = {.fd = -1};
+
+/* Start a program with these words, apart from this process. No shell reads them.
+ * answer: what it prints can be read from the returned descriptor (-1: not started). */
+static int run(char *const argv[], bool answer)
+{
+	int fd[2] = {-1, -1};
+	if (answer && pipe2(fd, O_CLOEXEC) < 0)
+		return -1;
+	pid_t pid = fork();
+	if (pid == 0) {
+		if (fork() == 0) {
+			sigset_t none;
+			sigemptyset(&none);
+			sigprocmask(SIG_SETMASK, &none, NULL);
+			setsid();
+			unsetenv("VOLA_POINTER");
+			unsetenv("VOLA_MENU");
+			if (answer)
+				dup2(fd[1], 1);
+			execvp(argv[0], argv);
+			_exit(127);
+		}
+		_exit(0);
+	}
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+	if (answer) {
+		close(fd[1]);
+		fcntl(fd[0], F_SETFL, O_NONBLOCK);
+	}
+	if (pid < 0 && answer) {
+		close(fd[0]);
+		return -1;
+	}
+	return fd[0];
+}
+
+/* Where the i-th file goes on a w x h screen: in columns from the right edge, each filled
+ * from the top, between the bar and bottom pixels kept free for the dock. false: no room. */
+static bool desk_cell(int i, int w, int h, int bottom, int *x, int *y)
+{
+	int rows = (h - HEIGHT - bottom - 2 * DESK_EDGE) / DESK_H, cols = (w - 2 * DESK_EDGE) / DESK_W;
+	if (rows < 1 || i / rows >= cols)
+		return false;
+	*x = w - DESK_EDGE - (i / rows + 1) * DESK_W;
+	*y = HEIGHT + DESK_EDGE + i % rows * DESK_H;
+	return true;
+}
+
+/* The file at this place of the screen, -1 for none. The cell's side margins are not it. */
+static int desk_at(int x, int y)
+{
+	for (int i = 0; i < desk.n; i++) {
+		const struct file *f = &desk.files[i];
+		if (x >= f->x + 8 && x < f->x + DESK_W - 8 && y >= f->y && y < f->y + DESK_H)
+			return i;
+	}
+	return -1;
+}
+
+/* A file's address as a drag carries it: "file://" and the path, every byte that is not
+ * plainly safe as %XX, and the end of a line. Returns its length, 0 if it does not fit. */
+static size_t uri_of(char *out, size_t size, const char *dir, const char *name)
+{
+	size_t n = 0;
+	if (size < 16)
+		return 0;
+	n = (size_t)sprintf(out, "file://");
+	for (int part = 0; part < 2; part++) {
+		if (part)
+			out[n++] = '/';
+		for (const unsigned char *p = (const unsigned char *)(part ? name : dir); *p; p++) {
+			if (n + 6 > size)
+				return 0;
+			if (isalnum(*p) || strchr("-._~/", *p))
+				out[n++] = (char)*p;
+			else
+				n += (size_t)sprintf(out + n, "%%%02X", *p);
+		}
+	}
+	strcpy(out + n, "\r\n");
+	return n + 2;
+}
+
+/* The files of a dropped text/uri-list, as paths. Only a file of this computer counts:
+ * "file://", no host or "localhost", a path from the root; anything else is left out.
+ * The text is changed: the paths are in it. Returns how many. */
+static int uri_paths(char *text, char *paths[], int max)
+{
+	int n = 0;
+	for (char *line = strtok(text, "\r\n"); line && n < max; line = strtok(NULL, "\r\n")) {
+		if (strncmp(line, "file://", 7))
+			continue;
+		char *p = line + 7;
+		if (!strncmp(p, "localhost/", 10))
+			p += 9;
+		if (*p != '/')
+			continue;
+		char *start = p, *out = p;
+		bool good = true;
+		for (; *p; p++) {
+			if (*p != '%') {
+				*out++ = *p;
+				continue;
+			}
+			char hex[3] = {p[1], p[1] ? p[2] : 0, 0};
+			int byte = isxdigit((unsigned char)hex[0]) && isxdigit((unsigned char)hex[1]) ? (int)strtol(hex, NULL, 16) : 0;
+			if (!byte) { /* a broken code, or the end of all text inside a name */
+				good = false;
+				break;
+			}
+			*out++ = (char)byte;
+			p += 2;
+		}
+		*out = 0;
+		if (good)
+			paths[n++] = start;
+	}
+	return n;
+}
+
+/* The longest start of s that is no wider than max pixels. */
+static const char *fits(struct fcft_font *font, const char *s, int max)
+{
+	int x = 0;
+	while (*s) {
+		const char *next = s;
+		const struct fcft_glyph *g = fcft_rasterize_char_utf32(font, utf8_next(&next), FCFT_SUBPIXEL_NONE);
+		x += g ? g->advance.x : 0;
+		if (x > max)
+			break;
+		s = next;
+	}
+	return s;
+}
+
+/* One line of a file's name, in the middle: white with a shade, so that it reads on any
+ * picture; on the accent colour when the file is chosen. */
+static void desk_label(struct buffer *b, const char *text, int top, int s, bool chosen)
+{
+	static const int shade_at[][3] = {{0, 1, 42}, {1, 0, 14}, {-1, 0, 14}, {0, -1, 14}, {0, 2, 14}}; /* x, y, how dark in percent */
+	int w = text_width(font_ui, text), x = (b->w - w) / 2;
+	if (!text[0])
+		return;
+	if (chosen) {
+		rounded(b, x - 5 * s, top, w + 10 * s, DESK_LINE * s, 4 * s, &cfg.accent);
+	} else {
+		for (size_t i = 0; i < sizeof shade_at / sizeof shade_at[0]; i++) {
+			pixman_color_t shade = alpha((pixman_color_t){0, 0, 0, 0xffff}, shade_at[i][2]);
+			draw_text(b->pix, font_ui, x + shade_at[i][0] * s, top + shade_at[i][1] * s, DESK_LINE * s, text, &shade);
+		}
+	}
+	draw_text(b->pix, font_ui, x, top, DESK_LINE * s, text, &cfg.white);
+}
+
+/* A file's picture and its name on up to two lines, sent to a surface: one of the
+ * background's, or the one that follows the pointer in a drag (dx, dy: where its corner
+ * is from the pointer). The picture's memory is let go here once it is sent. */
+static void draw_file(const struct file *f, struct wl_surface *surface, int s, bool chosen, int dx, int dy)
+{
+	struct buffer pair[2] = {0}, *b = buffer_get(pair, DESK_W * s, DESK_H * s);
+	int k = DESK_ICON * s, ix = (b->w - k) / 2, iy = 6 * s, size = 0, max = (DESK_W - 14) * s;
+	fill(b, PIXMAN_OP_SRC, 0, 0, b->w, b->h, &(pixman_color_t){0});
+	if (chosen) {
+		pixman_color_t plate = alpha((pixman_color_t){0x8000, 0x8000, 0x8000, 0xffff}, 40);
+		rounded(b, ix - 5 * s, iy - 4 * s, k + 10 * s, k + 8 * s, 8 * s, &plate);
+	}
+	uint32_t *pixels = f->picture[0] ? png_square(f->picture, &size) : NULL;
+	if (pixels) {
+		pixman_image_t *picture = pixman_image_create_bits_no_clear(PIXMAN_a8r8g8b8, size, size, pixels, size * 4);
+		pixman_image_composite32(PIXMAN_OP_OVER, picture, NULL, b->pix, 0, 0, 0, 0, ix + (k - size) / 2, iy + (k - size) / 2, size, size);
+		pixman_image_unref(picture);
+		free(pixels);
+	} else {
+		rounded(b, ix + 4 * s, iy, k - 8 * s, k, 6 * s, &cfg.white); /* a sheet of paper */
+	}
+	/* the name: cut at a blank if the first line has one, and with an ellipsis if it goes on */
+	char line[2][sizeof f->name + 4];
+	const char *name = f->name, *end = fits(font_ui, name, max);
+	if (*end) {
+		const char *blank = end;
+		while (blank > name && *blank != ' ')
+			blank--;
+		if (blank > name)
+			end = blank;
+	}
+	snprintf(line[0], sizeof line[0], "%.*s", (int)(end - name), name);
+	name = end + (*end == ' ');
+	end = fits(font_ui, name, max);
+	if (*end)
+		end = fits(font_ui, name, max - text_width(font_ui, "…"));
+	snprintf(line[1], sizeof line[1], "%.*s%s", (int)(end - name), name, *end ? "…" : "");
+	desk_label(b, line[0], iy + k + 6 * s, s, chosen);
+	desk_label(b, line[1], iy + k + 6 * s + DESK_LINE * s, s, chosen);
+	wl_surface_set_buffer_scale(surface, s);
+	wl_surface_attach(surface, b->wl, dx, dy);
+	wl_surface_damage_buffer(surface, 0, 0, b->w, b->h);
+	wl_surface_commit(surface);
+	buffer_free(b); /* the compositor has its copy by now, as with the background's picture */
+}
+
+static void draw_desk(void)
+{
+	if (!desk.out || !load_fonts(desk.out->scale))
+		return;
+	for (int i = 0; i < desk.n; i++) {
+		struct file *f = &desk.files[i];
+		if (f->dirty)
+			draw_file(f, f->surface, desk.out->scale, f->chosen, 0, 0);
+		f->dirty = false;
+	}
+}
+
+static void desk_clear(void)
+{
+	for (int i = 0; i < desk.n; i++) {
+		wl_subsurface_destroy(desk.files[i].sub);
+		wl_surface_destroy(desk.files[i].surface);
+	}
+	desk.n = 0;
+	desk.press = desk.last = -1;
+}
+
+/* Ask vola-files for the folder's files and their pictures. It is not waited for: the
+ * answer is read as it comes (desk_read()), and the bar goes on meanwhile. */
+static void desk_list(void)
+{
+	if (desk.list_fd >= 0) {
+		desk.again = true;
+		return;
+	}
+	char pixels[16];
+	snprintf(pixels, sizeof pixels, "%d", DESK_ICON * (desk.out ? desk.out->scale : 1));
+	desk.list_fd = run((char *[]){"vola-files", "--desktop", "icons", pixels, desk.dir, NULL}, true);
+	desk.len = 0;
+	desk.again = false;
+}
+
+static int by_name(const void *a, const void *b)
+{
+	const char *x = *(char *const *)a + 2, *y = *(char *const *)b + 2;
+	size_t nx = strcspn(x, "\t"), ny = strcspn(y, "\t");
+	int order = strncasecmp(x, y, nx < ny ? nx : ny);
+	return order ? order : nx != ny ? (nx < ny ? -1 : 1) : strncmp(x, y, nx);
+}
+
+/* The answer is complete: lines "d or f, tab, name, tab, picture". Put the files on the
+ * screen in the order of their names; a file that was chosen stays chosen. */
+static void desk_fill(void)
+{
+	char *lines[MAXDESK];
+	int n = 0;
+	for (char *line = desk.text, *end; n < MAXDESK && (end = strchr(line, '\n')); line = end + 1) {
+		*end = 0;
+		if ((line[0] == 'd' || line[0] == 'f') && line[1] == '\t' && line[2] && line[2] != '\t' && strchr(line + 2, '\t'))
+			lines[n++] = line;
+	}
+	qsort(lines, (size_t)n, sizeof lines[0], by_name);
+	bool chosen[MAXDESK] = {false};
+	for (int i = 0; i < n; i++)
+		for (int k = 0; k < desk.n; k++)
+			chosen[i] |= desk.files[k].chosen && strlen(desk.files[k].name) == strcspn(lines[i] + 2, "\t") &&
+				!strncmp(desk.files[k].name, lines[i] + 2, strlen(desk.files[k].name));
+	desk_clear();
+	if (!desk.out || !desk.out->bg || !subcompositor)
+		return;
+	int bottom = cfg.hide ? 0 : dock_panel_h() + DOCK_EDGE + 4;
+	for (int i = 0; i < n; i++) {
+		struct file *f = &desk.files[desk.n];
+		char *name = lines[i] + 2, *picture = strchr(name, '\t');
+		*picture++ = 0;
+		if (strlen(name) >= sizeof f->name || !desk_cell(desk.n, desk.w, desk.h, bottom, &f->x, &f->y))
+			continue; /* shortcut: a file the screen has no room for, or past the first MAXDESK, is not shown; it is in Files */
+		strcpy(f->name, name);
+		snprintf(f->picture, sizeof f->picture, "%s", strlen(picture) < sizeof f->picture ? picture : "");
+		f->folder = lines[i][0] == 'd';
+		f->chosen = chosen[i];
+		f->dirty = true;
+		f->surface = wl_compositor_create_surface(compositor);
+		f->sub = wl_subcompositor_get_subsurface(subcompositor, f->surface, desk.out->bg);
+		wl_subsurface_set_desync(f->sub);
+		/* Every click goes to the background behind, which knows where the files are. */
+		struct wl_region *none = wl_compositor_create_region(compositor);
+		wl_surface_set_input_region(f->surface, none);
+		wl_region_destroy(none);
+		wl_subsurface_set_position(f->sub, f->x, f->y);
+		desk.n++;
+	}
+	wl_surface_commit(desk.out->bg); /* the places take effect with the parent */
+}
+
+static void desk_read(void)
+{
+	ssize_t n;
+	while ((n = read(desk.list_fd, desk.text + desk.len, sizeof desk.text - 1 - desk.len)) > 0)
+		desk.len += (size_t)n;
+	if (n < 0 && (errno == EAGAIN || errno == EINTR))
+		return;
+	/* the end; or the text is full, and the line that was cut is left out */
+	close(desk.list_fd);
+	desk.list_fd = -1;
+	desk.text[desk.len] = 0;
+	desk_fill();
+	if (desk.again)
+		desk_list();
+}
+
+/* The icons go on the first screen's background, which from then on takes the clicks
+ * itself: an empty region would send them to the compositor. */
+static void desk_place(void)
+{
+	struct output *o = outputs;
+	if (desk.wd < 0 || !o || !o->bg || !o->w)
+		return;
+	if (desk.out != o) {
+		desk_clear();
+		desk.out = o;
+		wl_surface_set_input_region(o->bg, NULL);
+	}
+	desk.w = o->w;
+	desk.h = o->h;
+	desk_list();
+}
+
+static void desk_init(void)
+{
+	const char *home = getenv("HOME");
+	snprintf(desk.dir, sizeof desk.dir, "%s/Desktop", home ? home : "");
+	if (menu_watch >= 0)
+		desk.wd = inotify_add_watch(menu_watch, desk.dir, IN_ONLYDIR | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_CLOSE_WRITE);
+}
+
+/* Choose this file alone; -1: none. */
+static void desk_choose(int only)
+{
+	for (int i = 0; i < desk.n; i++) {
+		struct file *f = &desk.files[i];
+		f->dirty |= f->chosen != (i == only);
+		f->chosen = i == only;
+	}
+}
+
+/* Have vola-files do this to the chosen files: "open", "rename", "trash", or "drop"
+ * with the folder they go into. */
+static void desk_run(const char *verb, const char *to)
+{
+	char *argv[MAXDESK + 6] = {"vola-files", "--desktop", (char *)verb};
+	int n = 3, first;
+	if (to)
+		argv[n++] = (char *)to;
+	first = n;
+	for (int i = 0; i < desk.n; i++)
+		if (desk.files[i].chosen && asprintf(&argv[n], "%s/%s", desk.dir, desk.files[i].name) > 0)
+			n++;
+	argv[n] = NULL;
+	if (n > first)
+		run(argv, false);
+	while (n > first)
+		free(argv[--n]);
+}
+
+/* A line of a file's menu. */
+static void desk_act(int what)
+{
+	if (what == 3)
+		run((char *[]){"vola-files", desk.dir, NULL}, false);
+	else
+		desk_run(what == 0 ? "open" : what == 1 ? "rename" : "trash", NULL);
+}
+
+/* Our files leave on a drag: the pointer carries the picture of the held one, and the
+ * program it is let go over gets the addresses of all the chosen ones. */
+static void source_target(void *data, struct wl_data_source *src, const char *mime) {}
+static void source_send(void *data, struct wl_data_source *src, const char *mime, int32_t fd)
+{
+	char uri[2100];
+	/* shortcut: a reader that does not read stops the list at what a pipe holds (64 KB), so
+	 * that it cannot hold up the bar; that is far more than a screen of files. */
+	fcntl(fd, F_SETFL, O_NONBLOCK);
+	for (int i = 0; i < desk.n; i++) {
+		size_t n = desk.files[i].chosen ? uri_of(uri, sizeof uri, desk.dir, desk.files[i].name) : 0;
+		if (n && write(fd, uri, n) < 0)
+			break;
+	}
+	close(fd);
+}
+static void source_end(void *data, struct wl_data_source *src)
+{
+	wl_data_source_destroy(src);
+	if (dnd.source == src) {
+		wl_surface_destroy(dnd.icon);
+		dnd.source = NULL;
+		dnd.icon = NULL;
+	}
+}
+static void source_dropped(void *data, struct wl_data_source *src) {}
+static void source_action(void *data, struct wl_data_source *src, uint32_t action) {}
+static const struct wl_data_source_listener source_listener = {
+	source_target, source_send, source_end, source_dropped, source_end, source_action,
+};
+
+static void desk_drag(void)
+{
+	const struct file *f = &desk.files[desk.press];
+	if (!data_device || dnd.source || !load_fonts(desk.out->scale))
+		return;
+	dnd.source = wl_data_device_manager_create_data_source(data_manager);
+	wl_data_source_add_listener(dnd.source, &source_listener, NULL);
+	wl_data_source_offer(dnd.source, "text/uri-list");
+	wl_data_source_set_actions(dnd.source, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+	dnd.icon = wl_compositor_create_surface(compositor);
+	wl_data_device_start_drag(data_device, dnd.source, desk.out->bg, dnd.icon, desk.press_serial);
+	draw_file(f, dnd.icon, desk.out->scale, false, f->x - desk.press_x, f->y - desk.press_y);
+	desk.press = -1;
+}
+
+/* Where a drop at the drag's place would go: a folder's path; "" for the Trash in the
+ * dock; NULL where nothing takes files. */
+static const char *drop_target(void)
+{
+	static char to[660];
+	int i;
+	if (dnd.surface && dnd.surface == dock.surface && dock.trash >= 0 && !dock.slide && (i = dock_at(dnd.x, dnd.y)) >= 0)
+		return dock.shown[i] == dock.trash || dock.shown[i] == dock.trash + 1 ? "" : NULL;
+	if (!dnd.surface || !desk.out || dnd.surface != desk.out->bg)
+		return NULL;
+	i = desk_at(dnd.x, dnd.y);
+	/* on a folder it goes in; not into one of the folders that are being dragged */
+	if (i >= 0 && desk.files[i].folder && !(dnd.source && desk.files[i].chosen))
+		snprintf(to, sizeof to, "%s/%s", desk.dir, desk.files[i].name);
+	else
+		strcpy(to, desk.dir);
+	return to;
+}
+
+/* Tell the dragging program whether a drop here would be taken. vola-files decides later
+ * between moving and copying, as its window does: moved on one disk, copied from another. */
+static void drop_answer(void)
+{
+	if (!dnd.offer)
+		return;
+	bool take = dnd.files && drop_target();
+	wl_data_offer_accept(dnd.offer, dnd.serial, take ? "text/uri-list" : NULL);
+	wl_data_offer_set_actions(dnd.offer, take ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE : 0,
+		take ? WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE : 0);
+}
+
+static void offer_mime(void *data, struct wl_data_offer *offer, const char *mime)
+{
+	if (offer == dnd.offer && !strcmp(mime, "text/uri-list"))
+		dnd.files = true;
+}
+static void offer_actions(void *data, struct wl_data_offer *offer, uint32_t actions) {}
+static void offer_action(void *data, struct wl_data_offer *offer, uint32_t action) {}
+static const struct wl_data_offer_listener offer_listener = {offer_mime, offer_actions, offer_action};
+
+static void offer_drop(void)
+{
+	if (dnd.offer)
+		wl_data_offer_destroy(dnd.offer);
+	dnd.offer = NULL;
+	dnd.files = false;
+}
+static void device_offer(void *data, struct wl_data_device *dev, struct wl_data_offer *offer)
+{
+	offer_drop();
+	dnd.offer = offer;
+	wl_data_offer_add_listener(offer, &offer_listener, NULL);
+}
+static void device_enter(void *data, struct wl_data_device *dev, uint32_t serial, struct wl_surface *surface,
+		wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *offer)
+{
+	dnd.surface = surface;
+	dnd.serial = serial;
+	dnd.x = wl_fixed_to_int(x);
+	dnd.y = wl_fixed_to_int(y);
+	drop_answer();
+}
+static void device_leave(void *data, struct wl_data_device *dev)
+{
+	dnd.surface = NULL;
+	offer_drop();
+}
+static void device_motion(void *data, struct wl_data_device *dev, uint32_t time, wl_fixed_t x, wl_fixed_t y)
+{
+	dnd.x = wl_fixed_to_int(x);
+	dnd.y = wl_fixed_to_int(y);
+	drop_answer();
+}
+/* Let go over the desktop, a folder on it, or the Trash. Our own files are known, and go
+ * at once (on the desktop itself they are at home already); another program's list is
+ * asked for and read as it comes (drop_read()). */
+static void device_drop(void *data, struct wl_data_device *dev)
+{
+	const char *to = drop_target();
+	int fd[2];
+	if (!dnd.offer || !dnd.files || !to) {
+		offer_drop();
+	} else if (dnd.source) {
+		if (strcmp(to, desk.dir))
+			desk_run(to[0] ? "drop" : "trash", to[0] ? to : NULL);
+		wl_data_offer_finish(dnd.offer);
+		offer_drop();
+	} else if (dnd.fd >= 0 || pipe2(fd, O_CLOEXEC) < 0) {
+		offer_drop(); /* one drop at a time */
+	} else {
+		wl_data_offer_receive(dnd.offer, "text/uri-list", fd[1]);
+		close(fd[1]);
+		fcntl(fd[0], F_SETFL, O_NONBLOCK);
+		dnd.fd = fd[0];
+		dnd.reading = dnd.offer;
+		dnd.offer = NULL;
+		dnd.len = 0;
+		dnd.until = now_ms() + 3000;
+		snprintf(dnd.to, sizeof dnd.to, "%s", to);
+	}
+}
+/* What is on the clipboard is not for us. */
+static void device_selection(void *data, struct wl_data_device *dev, struct wl_data_offer *offer)
+{
+	if (offer && offer == dnd.offer)
+		offer_drop();
+	else if (offer)
+		wl_data_offer_destroy(offer);
+}
+static const struct wl_data_device_listener device_listener = {
+	device_offer, device_enter, device_leave, device_motion, device_drop, device_selection,
+};
+
+/* The dropped list, as far as it has come; at its end vola-files gets the files. A list
+ * that does not end in time, or does not fit, is dropped. */
+static void drop_read(void)
+{
+	ssize_t n = 0;
+	bool late = now_ms() > dnd.until;
+	while (!late && dnd.len < sizeof dnd.text - 1 && (n = read(dnd.fd, dnd.text + dnd.len, sizeof dnd.text - 1 - dnd.len)) > 0)
+		dnd.len += (size_t)n;
+	if (!late && n < 0 && (errno == EAGAIN || errno == EINTR))
+		return;
+	close(dnd.fd);
+	dnd.fd = -1;
+	dnd.text[dnd.len] = 0;
+	char *argv[260] = {"vola-files", "--desktop", dnd.to[0] ? "drop" : "trash"};
+	int first = 3;
+	if (dnd.to[0])
+		argv[first++] = dnd.to;
+	int files = late || n != 0 ? 0 : uri_paths(dnd.text, argv + first, 256 - first);
+	argv[first + files] = NULL;
+	if (files) {
+		run(argv, false);
+		wl_data_offer_finish(dnd.reading);
+	}
+	wl_data_offer_destroy(dnd.reading);
+	dnd.reading = NULL;
+}
+
+/* The desktop. Left click: choose a file; twice: open it. Held and moved: drag it, with
+ * the other chosen ones. Right click: the file's menu, or beside the files the menu of
+ * the desktop, which vola-wm opens on the screens that have no files. */
+static void click_desk(uint32_t button, uint32_t serial, uint32_t time)
+{
+	int i = desk_at(pointer_x, pointer_y);
+	if (button != BTN_LEFT && button != BTN_RIGHT)
+		return;
+	if (i < 0 || !desk.files[i].chosen)
+		desk_choose(i); /* a click on one of several chosen files keeps them all, for the drag or the menu */
+	if (button == BTN_RIGHT && i >= 0) {
+		struct level *l = &menu.level[0];
+		int chosen = 0;
+		for (int k = 0; k < desk.n; k++)
+			chosen += desk.files[k].chosen;
+		l->n = 0;
+		item_add(l, "Open", ACT_DESK)->id = 0;
+		struct item *it = item_add(l, "Rename…", ACT_DESK);
+		it->id = 1;
+		it->enabled = chosen == 1;
+		item_add(l, "Move to Trash", ACT_DESK)->id = 2;
+		item_sep(l);
+		item_add(l, "Show Desktop in Files", ACT_DESK)->id = 3;
+		menu.dbus = false;
+		menu_show(DESK_MENU, pointer_x, pointer_y);
+	} else if (button == BTN_RIGHT) {
+		/* as vola-wm tells it: the pointer in the part of the screen the bar and the dock leave free */
+		char cmd[96];
+		int bottom = cfg.hide ? 0 : dock_panel_h() + DOCK_EDGE + 4;
+		snprintf(cmd, sizeof cmd, "VOLA_POINTER='%d %d %d %d' desktop-menu", pointer_x,
+			pointer_y > HEIGHT ? pointer_y - HEIGHT : 0, desk.w, desk.h - HEIGHT - bottom);
+		spawn(cmd, false);
+	} else if (i >= 0 && i == desk.last && time - desk.last_time < 400) {
+		desk_run("open", NULL);
+		desk.last = -1;
+	} else {
+		desk.press = desk.last = i;
+		desk.press_x = pointer_x;
+		desk.press_y = pointer_y;
+		desk.press_serial = serial;
+		desk.last_time = time;
+	}
+}
+
 /* --- clicks ---------------------------------------------------------------- */
 
 /* The bar. Left click: a title's menu, an item's command, the volume panel. Right click on
@@ -2416,6 +3093,9 @@ static void pointer_moved(void)
 		vol_drag(pointer_x);
 	if (dock.press >= 0 && pointer_surface == dock.surface)
 		dock_drag(pointer_x);
+	if (desk.press >= 0 && desk.out && pointer_surface == desk.out->bg &&
+			(abs(pointer_x - desk.press_x) > 6 || abs(pointer_y - desk.press_y) > 6))
+		desk_drag();
 }
 
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *surface,
@@ -2449,6 +3129,8 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
 {
 	if (state != WL_POINTER_BUTTON_STATE_PRESSED)
 		vol.drag = false;
+	if (state != WL_POINTER_BUTTON_STATE_PRESSED && button == BTN_LEFT)
+		desk.press = -1;
 	/* The dock's left click happens when the button comes up on the icon it went down on:
 	 * meanwhile the icon shows that it is held, and may be dragged to another place. */
 	if (state != WL_POINTER_BUTTON_STATE_PRESSED && button == BTN_LEFT && dock.press >= 0) {
@@ -2482,6 +3164,8 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
 		dock.dirty = true;
 	} else if (pointer_surface == dock.surface)
 		click_dock(button);
+	else if (desk.out && pointer_surface == desk.out->bg)
+		click_desk(button, serial, time);
 }
 /* The wheel over the volume: one notch (15 units) is 5%. A touchpad sends many small
  * events, so the travel is added up first. */
@@ -2734,6 +3418,12 @@ static void bg_destroy(struct output *o)
 {
 	if (!o->bg)
 		return;
+	if (desk.out == o) {
+		desk_clear();
+		desk.out = NULL;
+	}
+	if (pointer_surface == o->bg)
+		pointer_surface = NULL;
 	if (o->bg_buffer)
 		wl_buffer_destroy(o->bg_buffer);
 	wp_viewport_destroy(o->bg_viewport);
@@ -2741,6 +3431,7 @@ static void bg_destroy(struct output *o)
 	wl_surface_destroy(o->bg);
 	o->bg = NULL;
 	o->bg_buffer = NULL;
+	o->w = o->h = 0;
 }
 
 /* --- the background picture ------------------------------------------------ */
@@ -2919,6 +3610,10 @@ static void bg_configure(void *data, struct zwlr_layer_surface_v1 *l, uint32_t s
 	wl_surface_attach(o->bg, pic ? pic : o->bg_buffer, 0, 0);
 	wl_surface_damage_buffer(o->bg, 0, 0, INT32_MAX, INT32_MAX);
 	wp_viewport_set_destination(o->bg_viewport, (int32_t)w, (int32_t)h);
+	o->w = (int)w;
+	o->h = (int)h;
+	if (o == outputs)
+		desk_place(); /* before the commit, which also makes the background take clicks */
 	wl_surface_commit(o->bg);
 	if (pic)
 		wl_buffer_destroy(pic); /* the compositor has its copy by now, as with swaybg */
@@ -2937,7 +3632,7 @@ static void bg_create(struct output *o)
 		return;
 	o->bg = wl_compositor_create_surface(compositor);
 	struct wl_region *none = wl_compositor_create_region(compositor);
-	wl_surface_set_input_region(o->bg, none); /* clicks on the desktop go to the compositor: a right click opens the menu */
+	wl_surface_set_input_region(o->bg, none); /* clicks on the desktop go to the compositor: a right click opens the menu; not on the screen with the files, see desk_place() */
 	wl_region_destroy(none);
 	o->bg_viewport = wp_viewporter_get_viewport(viewporter, o->bg);
 	o->bg_layer = zwlr_layer_shell_v1_get_layer_surface(shell, o->bg, o->wl,
@@ -2993,6 +3688,8 @@ static void global_add(void *data, struct wl_registry *r, uint32_t name, const c
 		pixel_manager = wl_registry_bind(r, name, &wp_single_pixel_buffer_manager_v1_interface, 1);
 	} else if (!strcmp(iface, wp_viewporter_interface.name)) {
 		viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
+	} else if (!strcmp(iface, wl_data_device_manager_interface.name) && version >= 3) {
+		data_manager = wl_registry_bind(r, name, &wl_data_device_manager_interface, 3);
 	} else if (!strcmp(iface, wp_cursor_shape_manager_v1_interface.name)) {
 		cursor_manager = wl_registry_bind(r, name, &wp_cursor_shape_manager_v1_interface, 1);
 	} else if (!strcmp(iface, wl_output_interface.name)) {
@@ -3028,6 +3725,7 @@ static void global_remove(void *data, struct wl_registry *r, uint32_t name)
 		wl_output_destroy(o->wl);
 		free(o);
 		bar_create();
+		desk_place();
 		return;
 	}
 }
@@ -3119,6 +3817,28 @@ static void load_config(const char *path)
 
 static void self_test(void)
 {
+	/* the desktop: the first file at the top right under the bar, the next under it, then a column to the left */
+	int cx = 0, cy = 0;
+	assert(desk_cell(0, 1280, 800, 70, &cx, &cy) && cx == 1280 - DESK_EDGE - DESK_W && cy == HEIGHT + DESK_EDGE);
+	assert(desk_cell(1, 1280, 800, 70, &cx, &cy) && cx == 1280 - DESK_EDGE - DESK_W && cy == HEIGHT + DESK_EDGE + DESK_H);
+	int rows = (800 - HEIGHT - 70 - 2 * DESK_EDGE) / DESK_H;
+	assert(desk_cell(rows, 1280, 800, 70, &cx, &cy) && cx == 1280 - DESK_EDGE - 2 * DESK_W && cy == HEIGHT + DESK_EDGE);
+	assert(desk_cell(rows - 1, 1280, 800, 70, &cx, &cy) && cy + DESK_H <= 800 - 70);
+	assert(!desk_cell(rows * ((1280 - 2 * DESK_EDGE) / DESK_W), 1280, 800, 70, &cx, &cy) && !desk_cell(0, 1280, 100, 70, &cx, &cy));
+	desk.n = 2;
+	desk.files[0].x = 100, desk.files[0].y = 50, desk.files[1].x = 100, desk.files[1].y = 50 + DESK_H;
+	assert(desk_at(140, 60) == 0 && desk_at(140, 50 + DESK_H) == 1 && desk_at(102, 60) == -1 && desk_at(300, 60) == -1);
+	desk.n = 0;
+	/* a file's address and back, with a name made to break out of it */
+	char uri[200], *paths[4];
+	assert(uri_of(uri, sizeof uri, "/home/a b", "x'$(rm -rf ~)\n%41é") && !strcmp(uri, "file:///home/a%20b/x%27%24%28rm%20-rf%20~%29%0A%2541%C3%A9\r\n"));
+	assert(uri_paths(uri, paths, 4) == 1 && !strcmp(paths[0], "/home/a b/x'$(rm -rf ~)\n%41é"));
+	assert(!uri_of(uri, 20, "/home/somebody", "a long name"));
+	char list[] = "# a note\r\nfile:///tmp/a%20b\r\nhttp://example.org/x\r\nfile://other/tmp/c\r\nfile://localhost/tmp/d\n"
+		"file:///tmp/%00x\r\nfile:///tmp/%zz\r\nfile:relative\r\nfile:///tmp/e%4\r\n";
+	assert(uri_paths(list, paths, 4) == 2 && !strcmp(paths[0], "/tmp/a b") && !strcmp(paths[1], "/tmp/d"));
+	char many[] = "file:///a\nfile:///b\nfile:///c\n";
+	assert(uri_paths(many, paths, 2) == 2);
 	/* the moon: full at the left and the centre, bitten at the upper right, empty in the corners */
 	assert(moon_in(0, 0) && moon_in(-0.9, 0) && moon_in(0, 0.9) && !moon_in(0.7, -0.25) && !moon_in(0.9, 0.9));
 	const char *s = "aé…\u2618";
@@ -3261,6 +3981,11 @@ int main(int argc, char **argv)
 	}
 	menu_address();
 	trash_look();
+	desk_init();
+	if (data_manager && seat) {
+		data_device = wl_data_device_manager_get_data_device(data_manager, seat);
+		wl_data_device_add_listener(data_device, &device_listener, NULL);
+	}
 	update_network();
 	update_volume();
 	update_battery();
@@ -3272,6 +3997,7 @@ int main(int argc, char **argv)
 	struct pollfd fds[] = {
 		{wl_display_get_fd(display), POLLIN, 0}, {timer_fd, POLLIN, 0},
 		{signal_fd, POLLIN, 0}, {link_fd, POLLIN, 0}, {menu_watch, POLLIN, 0}, {bus_fd, POLLIN, 0},
+		{-1, POLLIN, 0}, {-1, POLLIN, 0}, /* the desktop's files, a drop: only while one is read */
 	};
 	for (;;) {
 		while (wl_display_prepare_read(display) != 0)
@@ -3281,6 +4007,7 @@ int main(int argc, char **argv)
 		draw_menu();
 		draw_vol();
 		draw_cal();
+		draw_desk();
 		if (wl_display_flush(display) < 0 && errno != EAGAIN)
 			break;
 		/* Wake only for what moves: the sliding dock, the blinking dot of an application
@@ -3297,7 +4024,11 @@ int main(int argc, char **argv)
 			int left = cal.until > now ? (int)(cal.until - now) + 1 : 1;
 			wait = wait < 0 || left < wait ? left : wait;
 		}
-		if (poll(fds, 6, wait) < 0 && errno != EINTR)
+		if (dnd.fd >= 0) /* a drop that never comes is given up */
+			wait = wait < 0 || wait > 500 ? 500 : wait;
+		fds[6].fd = desk.list_fd;
+		fds[7].fd = dnd.fd;
+		if (poll(fds, 8, wait) < 0 && errno != EINTR)
 			break;
 		int phase = starting ? (int)(now_ms() / 300 % 2) : -1;
 		if (phase != blink) { /* the dot goes on or off, or the last one stopped */
@@ -3342,11 +4073,13 @@ int main(int argc, char **argv)
 			update_network();
 		}
 		if (fds[4].revents & POLLIN) {
-			bool menu_changed = false, trash_changed = false;
+			bool menu_changed = false, trash_changed = false, desk_changed = false;
 			for (ssize_t n; (n = read(menu_watch, scratch, sizeof scratch)) > 0;)
 				for (char *e = scratch; e < scratch + n; e += sizeof(struct inotify_event) + ((struct inotify_event *)e)->len) {
 					if (((struct inotify_event *)e)->wd == menu_wd)
 						menu_changed = true;
+					else if (((struct inotify_event *)e)->wd == desk.wd)
+						desk_changed = true;
 					else
 						trash_changed = true;
 				}
@@ -3354,7 +4087,13 @@ int main(int argc, char **argv)
 				menu_address();
 			if (trash_changed)
 				trash_look();
+			if (desk_changed)
+				desk_place();
 		}
+		if (fds[6].revents && desk.list_fd >= 0)
+			desk_read();
+		if (dnd.fd >= 0 && (fds[7].revents || now_ms() > dnd.until))
+			drop_read();
 		if (fds[5].revents && bus && !bus_read())
 			fds[5].fd = -1; /* the session bus is gone: poll skips it */
 	}

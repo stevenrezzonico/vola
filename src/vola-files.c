@@ -8,6 +8,13 @@
  * them (the appmenu protocol).
  *
  * usage: vola-files [FOLDER]    vola-files --test
+ *        vola-files --desktop icons PIXELS FOLDER | open FILE... | rename FILE | trash FILE... | drop FOLDER FILE... | folder FOLDER
+ *        vola-files --unpack ARCHIVE
+ *
+ * --desktop is for the bar, which shows ~/Desktop on the background and has no code that
+ * deletes, renames or overwrites: each verb does its work without the window, and leaves.
+ * "icons" prints a line "d or f, tab, name, tab, picture" for each file of the folder, the
+ * pictures (square PNG files) in ~/.cache/vola/desktop.
  *
  * Files are copied and moved in a thread, never over an existing file without asking;
  * "Move to Trash" is the only way to delete outside the Trash. */
@@ -16,6 +23,7 @@
 #include <gdk/gdkwayland.h>
 #include <glib/gstdio.h>
 #include <libdbusmenu-glib/dbusmenu-glib.h>
+#include <errno.h>
 #include <string.h>
 
 #include "appmenu.h"
@@ -1999,6 +2007,169 @@ static void build(void)
 	g_object_unref(media);
 }
 
+/* --- for the desktop: the bar (src/vola-bar.c) starts these ------------------ */
+
+/* The picture in the middle of a see-through square. Takes the picture. */
+static GdkPixbuf *squared(GdkPixbuf *pix, int px)
+{
+	int w = gdk_pixbuf_get_width(pix), h = gdk_pixbuf_get_height(pix);
+	if (w == px && h == px && gdk_pixbuf_get_has_alpha(pix))
+		return pix;
+	GdkPixbuf *out = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, px, px);
+	gdk_pixbuf_fill(out, 0);
+	w = MIN(w, px), h = MIN(h, px);
+	gdk_pixbuf_copy_area(pix, 0, 0, w, h, out, (px - w) / 2, (px - h) / 2);
+	g_object_unref(pix);
+	return out;
+}
+
+/* The name of the PNG file for a key, in the cache; made by draw() if it is not there.
+ * NULL if draw() gave nothing. Free the result. */
+static char *cached_picture(const char *cache, char kind, const char *key, int px, GdkPixbuf *(*draw)(gpointer, int), gpointer what)
+{
+	char *sum = g_compute_checksum_for_string(G_CHECKSUM_MD5, key, -1);
+	char *name = g_strdup_printf("%c-%s.png", kind, sum), *path = g_build_filename(cache, name, NULL);
+	g_free(sum);
+	g_free(name);
+	if (!g_file_test(path, G_FILE_TEST_EXISTS)) {
+		GdkPixbuf *pix = draw(what, px);
+		if (pix)
+			pix = squared(pix, px);
+		if (!pix || !gdk_pixbuf_save(pix, path, "png", NULL, NULL))
+			g_clear_pointer(&path, g_free);
+		g_clear_object(&pix);
+	}
+	return path;
+}
+static GdkPixbuf *draw_thumb(gpointer path, int px)
+{
+	return gdk_pixbuf_new_from_file_at_scale(path, px, px, TRUE, NULL);
+}
+static GdkPixbuf *draw_kind(gpointer icon, int px)
+{
+	GtkIconTheme *theme = gtk_icon_theme_get_default();
+	GtkIconInfo *info = gtk_icon_theme_lookup_by_gicon(theme, icon, px, GTK_ICON_LOOKUP_FORCE_SIZE);
+	GdkPixbuf *pix = info ? gtk_icon_info_load_icon(info, NULL) : NULL;
+	g_clear_object(&info);
+	return pix ? pix : gtk_icon_theme_load_icon(theme, "text-x-generic", px, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
+}
+
+static int desktop_icons(int px, const char *folder)
+{
+	char *cache = g_build_filename(g_get_user_cache_dir(), "vola", "desktop", NULL), *theme = NULL;
+	GFile *d = g_file_new_for_path(folder);
+	GFileEnumerator *e = g_file_enumerate_children(d, "standard::name,standard::type,standard::is-hidden,"
+		"standard::fast-content-type,standard::size,time::modified", G_FILE_QUERY_INFO_NONE, NULL, NULL);
+	GHashTable *used = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_mkdir_with_parents(cache, 0700);
+	g_object_get(gtk_settings_get_default(), "gtk-icon-theme-name", &theme, NULL);
+	px = CLAMP(px, 16, 512);
+	for (GFileInfo *info; e && (info = g_file_enumerator_next_file(e, NULL, NULL)); g_object_unref(info)) {
+		const char *name = g_file_info_get_name(info);
+		const char *type = g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE);
+		gboolean folder_too = g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY;
+		if (g_file_info_get_is_hidden(info) || strpbrk(name, "\t\n")) /* a line of the answer cannot hold it */
+			continue;
+		char *picture = NULL;
+		if (!folder_too && type && g_str_has_prefix(type, "image/")) {
+			char *path = g_build_filename(folder, name, NULL);
+			char *key = g_strdup_printf("%d %s %" G_GUINT64_FORMAT " %" G_GOFFSET_FORMAT, px, path,
+				g_file_info_get_attribute_uint64(info, G_FILE_ATTRIBUTE_TIME_MODIFIED), g_file_info_get_size(info));
+			picture = cached_picture(cache, 't', key, px, draw_thumb, path);
+			if (picture)
+				g_hash_table_add(used, g_path_get_basename(picture));
+			g_free(key);
+			g_free(path);
+		}
+		if (!picture) { /* the picture of its kind: one file for all of a kind */
+			GIcon *icon = icon_of(info, folder_too);
+			char *text = g_icon_to_string(icon), *key = g_strdup_printf("%d %s %s", px, theme ? theme : "", text ? text : "");
+			picture = cached_picture(cache, 'k', key, px, draw_kind, icon);
+			g_free(key);
+			g_free(text);
+			g_object_unref(icon);
+		}
+		g_print("%c\t%s\t%s\n", folder_too ? 'd' : 'f', name, picture ? picture : "");
+		g_free(picture);
+	}
+	/* The small pictures of files that are gone, or changed, go. */
+	GDir *old = g_dir_open(cache, 0, NULL);
+	for (const char *name; old && (name = g_dir_read_name(old));) {
+		if (name[0] != 't' || g_hash_table_contains(used, name))
+			continue;
+		char *path = g_build_filename(cache, name, NULL);
+		g_unlink(path);
+		g_free(path);
+	}
+	if (old)
+		g_dir_close(old);
+	g_hash_table_destroy(used);
+	g_clear_object(&e);
+	g_object_unref(d);
+	g_free(theme);
+	g_free(cache);
+	return 0;
+}
+
+/* Start this program again with one argument, or two. */
+static void again(const char *one, const char *two)
+{
+	const char *argv[] = {"vola-files", one, two, NULL};
+	g_spawn_async(NULL, (char **)argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
+}
+
+/* open, rename, trash: what Open, Rename and Move to Trash do in the window, on files given by name. */
+static int desktop_verb(int argc, char **argv)
+{
+	const char *verb = argv[2];
+	if (!strcmp(verb, "icons"))
+		return argc == 5 ? desktop_icons(atoi(argv[3]), argv[4]) : 2;
+	if (!strcmp(verb, "folder") && argc == 4) { /* a new folder in this one, after asking for its name */
+		char *name = prompt("New Folder", "Create", "untitled folder"), *path = name ? g_build_filename(argv[3], name, NULL) : NULL;
+		if (path && g_mkdir(path, 0777) < 0)
+			tell("The folder could not be made.", g_strerror(errno));
+		g_free(path);
+		g_free(name);
+		return 0;
+	}
+	for (int i = 3; i < argc; i++) {
+		GFile *f = g_file_new_for_commandline_arg(argv[i]);
+		char *name = g_file_get_basename(f), *stem = archive_stem(name);
+		GError *error = NULL;
+		if (!strcmp(verb, "open") && is_dir(f)) {
+			again(g_file_peek_path(f), NULL);
+		} else if (!strcmp(verb, "open") && stem) { /* as in the window: opening an archive unpacks it */
+			again("--unpack", g_file_peek_path(f));
+		} else if (!strcmp(verb, "open")) {
+			char *uri = g_file_get_uri(f);
+			if (!g_app_info_launch_default_for_uri(uri, NULL, &error))
+				tell("No application opens this file.", error->message);
+			g_free(uri);
+		} else if (!strcmp(verb, "rename") && i == 3) {
+			char *new = prompt("Rename", "Rename", name);
+			GFile *parent = g_file_get_parent(f), *to = new && parent ? g_file_get_child(parent, new) : NULL, *done = NULL;
+			if (to && strcmp(new, name) && g_file_query_exists(to, NULL))
+				tell("That name is taken.", new);
+			else if (to && strcmp(new, name) && !(done = g_file_set_display_name(f, new, NULL, &error)))
+				tell("The name could not be changed.", error->message);
+			g_clear_object(&done);
+			g_clear_object(&to);
+			g_clear_object(&parent);
+			g_free(new);
+		} else if (!strcmp(verb, "trash") && !g_file_trash(f, NULL, NULL)) {
+			char *what = g_strdup_printf("\"%s\" cannot go to the Trash.", name);
+			if (ask(what, "Delete it for good? This cannot be undone.", "Delete", NULL) == 1 && !delete_tree(f, &error))
+				tell("It could not be deleted.", error->message);
+			g_free(what);
+		}
+		g_clear_error(&error);
+		g_free(stem);
+		g_free(name);
+		g_object_unref(f);
+	}
+	return 0;
+}
+
 static void self_test(void)
 {
 	gboolean cut;
@@ -2078,13 +2249,41 @@ int main(int argc, char **argv)
 	gtk_init(&argc, &argv);
 	icons = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	kept = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, kept_free);
+	if (argc > 2 && !strcmp(argv[1], "--desktop") && strcmp(argv[2], "drop"))
+		return desktop_verb(argc, argv);
 	build();
 	if (argc > 1 && !strcmp(argv[1], "--empty-trash")) { /* from the dock's menu: ask, empty, leave */
 		cmd_empty_trash();
 		return 0;
 	}
+	if (argc > 3 && !strcmp(argv[1], "--desktop")) {
+		/* Files dropped on the desktop, or on a folder there: moved on one disk, copied from
+		 * another, as a drop on the window; what is there already is asked about. */
+		struct drop d = {NULL, TRUE};
+		dir = g_file_new_for_commandline_arg(argv[3]);
+		char *here = disk_of(dir);
+		for (int i = 4; i < argc && here; i++) {
+			GFile *f = g_file_new_for_commandline_arg(argv[i]);
+			char *there = disk_of(f);
+			if (there)
+				d.files = g_list_append(d.files, g_object_ref(f));
+			d.move &= there && !strcmp(there, here);
+			g_free(there);
+			g_object_unref(f);
+		}
+		g_free(here);
+		if (d.files && is_dir(dir))
+			transfer(d.files, d.move);
+		while (busy)
+			gtk_main_iteration();
+		return 0;
+	}
+	gboolean unpack = argc > 2 && !strcmp(argv[1], "--unpack");
+	if (unpack)
+		argv[1] = argv[2];
 	GFile *start = argc > 1 && !strcmp(argv[1], "--trash") ? trash_dir() :
 		argc > 1 ? g_file_new_for_commandline_arg(argv[1]) : home_dir();
+	GFile *archive = unpack ? g_object_ref(start) : NULL;
 	if (argc > 1 && !strcmp(argv[1], "--trash"))
 		g_file_make_directory_with_parents(start, NULL, NULL);
 	if (!is_dir(start)) { /* a file: show the folder it is in */
@@ -2098,6 +2297,8 @@ int main(int argc, char **argv)
 	g_free(kept);
 	gtk_stack_set_visible_child_name(GTK_STACK(views), as_list ? "list" : "icons");
 	go(start, FALSE);
+	if (archive)
+		extract(archive);
 	gtk_widget_grab_focus(current());
 	publish_menus();
 	gtk_main();

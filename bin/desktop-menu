@@ -13,9 +13,10 @@ if [ -z "$at" ] && [ $# -eq 4 ]; then
 fi
 # The place is this menu's alone: what it starts (Settings, and the menus Settings opens) must not inherit it.
 unset VOLA_MENU VOLA_POINTER
-choice=$(printf '%s\n' Applications Web Files Terminal Settings Lock Suspend "Log out" Restart "Power off" |
-	fuzzel --dmenu --hide-prompt --lines 10 --width 18 $at) || exit 0
+choice=$(printf '%s\n' "New Folder" Applications Web Files Terminal Settings Lock Suspend "Log out" Restart "Power off" |
+	fuzzel --dmenu --hide-prompt --lines 11 --width 18 $at) || exit 0
 case $choice in
+"New Folder") exec vola-files --desktop folder "$HOME/Desktop" ;;
 Applications) exec launcher ;;
 Web) exec firefox ;;
 Files) exec vola-files ;;
