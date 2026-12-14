@@ -1,0 +1,18 @@
+#!/bin/sh
+# A picture of the screen, or of a part of it that is dragged out with "screenshot region":
+# into ~/Pictures and onto the clipboard, with a notification. Print and Super+Shift+3
+# take the screen, Shift+Print and Super+Shift+4 a region (home/.config/vola/wm.conf).
+# wl-copy keeps a small process until something else is copied: the clipboard of Wayland
+# lives in the program that filled it.
+set -eu
+dir=$HOME/Pictures
+mkdir -p "$dir"
+file=$dir/$(date +%Y%m%d-%H%M%S).png
+if [ "${1:-}" = region ]; then
+	area=$(slurp) || exit 0 # Esc: no picture
+	grim -g "$area" "$file"
+else
+	grim "$file"
+fi
+wl-copy -t image/png <"$file"
+notify-send -i "$file" "Screenshot" "${file##*/} is in Pictures and on the clipboard."

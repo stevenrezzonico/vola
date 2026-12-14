@@ -21,6 +21,7 @@ mako
 grim
 slurp
 wl-clipboard
+wlsunset            # "Night light" in Settings: runs only while that is on (bin/night-light)
 brightnessctl
 libnotify
 lf

@@ -4,3 +4,4 @@ seatd
 mkrundir
 dbus
 doas
+tzdata              # the time zones, for "Time zone" in Settings

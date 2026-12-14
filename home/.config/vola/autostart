@@ -25,6 +25,9 @@ vola-bar &
 # swayidle: lock when idle, then screen off (bin/idle-lock; the time is a setting).
 idle-lock &
 
+# wlsunset while "Night light" is on in Settings; otherwise this ends at once (bin/night-light).
+night-light &
+
 battery-watch /sys/class/power_supply/@battery@ &
 
 # One look for a newer Vola, then it ends (bin/vola-update; a setting turns it off).

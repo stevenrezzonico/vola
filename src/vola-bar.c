@@ -131,7 +131,7 @@ struct seg {
 	int gap;
 	int group;
 	const char *cmd;
-	bool volume;
+	bool volume, clock;
 	int title; /* the menu this opens: 0 Vola, 1 the application, 2 and up its menus; -1 none */
 	int x0, x1;
 };
@@ -1227,7 +1227,7 @@ static int build(void)
 	snprintf(buf, sizeof buf, "%s%s%s", date, date[0] ? "  " : "", clock);
 	for (char *p = buf; (p = strstr(p, "   "));) /* "%e" pads a day below ten */
 		memmove(p, p + 1, strlen(p));
-	add(buf, 0, &cfg.text, 0);
+	add(buf, 0, &cfg.text, 0)->clock = true;
 	return left;
 }
 
@@ -1238,7 +1238,7 @@ static struct fcft_font *font_of(const struct seg *s)
 
 static bool seg_acts(const struct seg *s)
 {
-	return s->cmd || s->volume || s->title >= 0;
+	return s->cmd || s->volume || s->clock || s->title >= 0;
 }
 
 /* The item with an action at this x (buffer pixels), as its group number; -1 for none. */
@@ -2103,6 +2103,7 @@ static void vol_closed(void *data, struct zwlr_layer_surface_v1 *l)
 }
 static const struct zwlr_layer_surface_v1_listener vol_listener = {vol_configure, vol_closed};
 
+static void cal_hide(void);
 /* Show it for so many milliseconds more, under the bar's volume icon. */
 static void vol_show(int ms)
 {
@@ -2112,6 +2113,7 @@ static void vol_show(int ms)
 	vol.dirty = true;
 	if (vol.surface)
 		return;
+	cal_hide(); /* the two would lie on each other */
 	int centre = bar.width - VOL_W / 2 - 6, s = scale();
 	for (int i = 0; i < nseg; i++)
 		if (segs[i].volume)
@@ -2190,6 +2192,145 @@ static void draw_vol(void)
 	vol.dirty = false;
 }
 
+/* --- the calendar -----------------------------------------------------------
+ * A month under the bar's date and time. A click there opens and closes it; "<" and ">"
+ * in its head go a month back and on, a click on the month's name comes back to this
+ * month. It goes after a while, as the volume panel does. */
+
+enum { CAL_CELL = 32, CAL_ROW = 28, CAL_PAD = 12, CAL_HEAD = 34, CAL_NAMES = 22,
+	CAL_W = 7 * CAL_CELL + 2 * CAL_PAD, CAL_H = 2 * CAL_PAD + CAL_HEAD + CAL_NAMES + 6 * CAL_ROW };
+static struct {
+	struct wl_surface *surface;
+	struct zwlr_layer_surface_v1 *layer;
+	struct buffer buffers[2];
+	bool ready, dirty;
+	int64_t until;
+	int month; /* months from this one */
+} cal;
+
+/* The month that is "months" after the one of *now: its first day into *first, and how
+ * many cells stand before it in a week that starts on Monday, or on Sunday. Returns its days. */
+static int cal_month(const struct tm *now, int months, bool sunday, struct tm *first, int *before)
+{
+	static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+	*first = *now;
+	first->tm_mday = 1;
+	first->tm_mon += months;
+	first->tm_hour = 12; /* no change of the clocks moves noon to another day */
+	first->tm_isdst = -1;
+	mktime(first);
+	int year = first->tm_year + 1900;
+	*before = (first->tm_wday + (sunday ? 0 : 6)) % 7;
+	return first->tm_mon == 1 && year % 4 == 0 && (year % 100 || year % 400 == 0) ? 29 : days[first->tm_mon];
+}
+
+/* A week starts on Sunday where the date is written with the month first. */
+static bool cal_sunday(void)
+{
+	return !strncmp(cfg.date, "%a %b", 5) || !strncmp(cfg.date, "%m", 2);
+}
+
+static void cal_hide(void)
+{
+	if (cal.layer)
+		zwlr_layer_surface_v1_destroy(cal.layer);
+	if (cal.surface)
+		wl_surface_destroy(cal.surface);
+	if (pointer_surface == cal.surface)
+		pointer_surface = NULL;
+	buffer_free(&cal.buffers[0]);
+	buffer_free(&cal.buffers[1]);
+	cal.layer = NULL, cal.surface = NULL;
+	cal.ready = false;
+}
+
+static void cal_configure(void *data, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h)
+{
+	zwlr_layer_surface_v1_ack_configure(l, serial);
+	cal.ready = cal.dirty = true;
+}
+static void cal_closed(void *data, struct zwlr_layer_surface_v1 *l)
+{
+	cal_hide();
+}
+static const struct zwlr_layer_surface_v1_listener cal_listener = {cal_configure, cal_closed};
+
+static void cal_show(void)
+{
+	if (!bar.out || !bar.width)
+		return;
+	vol_hide();
+	cal.until = now_ms() + 2 * VOL_LONG;
+	cal.month = 0;
+	cal.surface = wl_compositor_create_surface(compositor);
+	cal.layer = zwlr_layer_shell_v1_get_layer_surface(shell, cal.surface, bar.out->wl,
+		ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "calendar");
+	zwlr_layer_surface_v1_add_listener(cal.layer, &cal_listener, NULL);
+	zwlr_layer_surface_v1_set_anchor(cal.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+	zwlr_layer_surface_v1_set_size(cal.layer, CAL_W, CAL_H);
+	zwlr_layer_surface_v1_set_margin(cal.layer, 6, 6, 0, 0);
+	wl_surface_commit(cal.surface);
+}
+
+/* A click in the panel, in logical pixels: only its head does something. */
+static void cal_click(int x, int y)
+{
+	if (y < CAL_PAD + CAL_HEAD)
+		cal.month = x < CAL_W - CAL_PAD - 2 * CAL_CELL ? 0 : cal.month + (x < CAL_W - CAL_PAD - CAL_CELL ? -1 : 1);
+	cal.dirty = true;
+}
+
+static void cal_tick(void)
+{
+	if (!cal.surface)
+		return;
+	if (pointer_surface == cal.surface)
+		cal.until = now_ms() + 800;
+	else if (now_ms() >= cal.until)
+		cal_hide();
+}
+
+static void draw_cal(void)
+{
+	if (!cal.surface || !cal.ready || !cal.dirty)
+		return;
+	int s = scale(), w = CAL_W * s, h = CAL_H * s;
+	struct buffer *b = buffer_get(cal.buffers, w, h);
+	if (!b || !load_fonts(s))
+		return;
+	time_t t = time(NULL);
+	struct tm today = *localtime(&t), first;
+	bool sunday = cal_sunday();
+	int before, days = cal_month(&today, cal.month, sunday, &first, &before);
+	char text[40];
+	fill(b, PIXMAN_OP_SRC, 0, 0, w, h, &(pixman_color_t){0, 0, 0, 0});
+	rounded(b, 0, 0, w, h, 11 * s, &cfg.dock_edge);
+	rounded(b, s, s, w - 2 * s, h - 2 * s, 10 * s, &cfg.menu_bg);
+	strftime(text, sizeof text, "%B %Y", &first);
+	draw_text(b->pix, font_bold, (CAL_PAD + 6) * s, CAL_PAD * s, CAL_HEAD * s, text, &cfg.text);
+	for (int i = 0; i < 2; i++) {
+		const char *arrow = i ? ">" : "<";
+		int x = (CAL_W - CAL_PAD - (2 - i) * CAL_CELL) * s;
+		draw_text(b->pix, font_ui, x + (CAL_CELL * s - text_width(font_ui, arrow)) / 2, CAL_PAD * s, CAL_HEAD * s, arrow, &cfg.text);
+	}
+	for (int i = 0; i < 7; i++) {
+		const char *name = &"Su\0Mo\0Tu\0We\0Th\0Fr\0Sa"[(i + (sunday ? 0 : 1)) % 7 * 3];
+		int x = (CAL_PAD + i * CAL_CELL) * s;
+		draw_text(b->pix, font_ui, x + (CAL_CELL * s - text_width(font_ui, name)) / 2, (CAL_PAD + CAL_HEAD) * s, CAL_NAMES * s, name, &cfg.muted);
+	}
+	for (int d = 1; d <= days; d++) {
+		int cell = before + d - 1, x = (CAL_PAD + cell % 7 * CAL_CELL) * s;
+		int y = (CAL_PAD + CAL_HEAD + CAL_NAMES + cell / 7 * CAL_ROW) * s, r = (CAL_ROW - 4) * s;
+		bool is_today = !cal.month && d == today.tm_mday;
+		if (is_today)
+			rounded(b, x + (CAL_CELL * s - r) / 2, y + 2 * s, r, r, r / 2, &cfg.accent);
+		snprintf(text, sizeof text, "%d", d);
+		draw_text(b->pix, font_ui, x + (CAL_CELL * s - text_width(font_ui, text)) / 2, y, CAL_ROW * s, text, is_today ? &cfg.white : &cfg.text);
+	}
+	show_buffer(cal.surface, b, s);
+	cal.dirty = false;
+}
+
 /* --- clicks ---------------------------------------------------------------- */
 
 /* The bar. Left click: a title's menu, an item's command, the volume panel. Right click on
@@ -2209,6 +2350,10 @@ static void click_bar(uint32_t button)
 			vol_show(VOL_LONG);
 		else if (s->volume && button == BTN_RIGHT)
 			spawn("sound-menu", true);
+		else if (s->clock && button == BTN_LEFT && cal.surface)
+			cal_hide();
+		else if (s->clock && button == BTN_LEFT)
+			cal_show();
 		else if (s->cmd && (button == BTN_LEFT || button == BTN_RIGHT))
 			spawn(s->cmd, true);
 		return;
@@ -2326,7 +2471,9 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
 			vol.drag = true;
 			vol_drag(pointer_x);
 		}
-	} else if (pointer_surface == menu.surface)
+	} else if (pointer_surface == cal.surface && cal.surface)
+		cal_click(pointer_x, pointer_y);
+	else if (pointer_surface == menu.surface)
 		click_menu();
 	else if (pointer_surface == bar.surface)
 		click_bar(button);
@@ -2947,6 +3094,14 @@ static void load_config(const char *path)
 		cfg.wallpaper[0] = 0;
 	if (!cfg.time[0])
 		strcpy(cfg.time, "%H:%M");
+	/* "Time zone" in Settings. .profile exports it at login; this is for a change since. */
+	char zone[64];
+	snprintf(beside, sizeof beside, "%stimezone", cfg.dir);
+	if (read_line(beside, zone, sizeof zone) && zone[0] && zone[0] != '/' && !strstr(zone, "..") &&
+			strspn(zone, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+-/") == strlen(zone)) {
+		setenv("TZ", zone, 1);
+		tzset();
+	}
 	if (!cfg.launcher[0])
 		strcpy(cfg.launcher, "vola-apps");
 	cfg.dock_icon = atoi(cfg.dock_size);
@@ -3029,6 +3184,13 @@ static void self_test(void)
 	assert(level_at(150, 28 + MENU_PAD + ITEM_H + SEP_H + 2, &line) == 0 && line == 2);
 	assert(level_at(90, 40, &line) == -1);
 	menu.depth = 0;
+
+	struct tm day = {.tm_year = 126, .tm_mon = 11, .tm_mday = 14}, first; /* 14 December 2026 */
+	int before;
+	assert(cal_month(&day, 0, false, &first, &before) == 31 && before == 1); /* the first is a Tuesday */
+	assert(cal_month(&day, 0, true, &first, &before) == 31 && before == 2);
+	assert(cal_month(&day, 14, false, &first, &before) == 29 && first.tm_year == 128 && first.tm_mon == 1);
+	assert(cal_month(&day, -12, false, &first, &before) == 31 && first.tm_year == 125 && first.tm_mon == 11);
 
 	pixman_color_t c = colour("0A84FF"), half = alpha(c, 50);
 	assert(c.red == 0x0a0a && c.green == 0x8484 && c.blue == 0xffff);
@@ -3117,6 +3279,7 @@ int main(int argc, char **argv)
 		draw_dock();
 		draw_menu();
 		draw_vol();
+		draw_cal();
 		if (wl_display_flush(display) < 0 && errno != EAGAIN)
 			break;
 		/* Wake only for what moves: the sliding dock, the blinking dot of an application
@@ -3129,6 +3292,10 @@ int main(int argc, char **argv)
 			int left = vol.until > now ? (int)(vol.until - now) + 1 : 1;
 			wait = wait < 0 || left < wait ? left : wait;
 		}
+		if (cal.surface && pointer_surface != cal.surface && wait != 12) {
+			int left = cal.until > now ? (int)(cal.until - now) + 1 : 1;
+			wait = wait < 0 || left < wait ? left : wait;
+		}
 		if (poll(fds, 6, wait) < 0 && errno != EINTR)
 			break;
 		int phase = starting ? (int)(now_ms() / 300 % 2) : -1;
@@ -3138,6 +3305,7 @@ int main(int argc, char **argv)
 		}
 		dock_slide();
 		vol_tick();
+		cal_tick();
 		if (fds[0].revents & POLLIN) {
 			if (wl_display_read_events(display) < 0)
 				break;

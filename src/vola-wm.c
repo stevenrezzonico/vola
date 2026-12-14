@@ -47,6 +47,7 @@
 #include <wlr/types/wlr_ext_image_copy_capture_v1.h>
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/types/wlr_fractional_scale_v1.h>
+#include <wlr/types/wlr_gamma_control_v1.h>
 #include <wlr/types/wlr_idle_inhibit_v1.h>
 #include <wlr/types/wlr_idle_notify_v1.h>
 #include <wlr/types/wlr_input_device.h>
@@ -2335,6 +2336,8 @@ int main(int argc, char **argv)
 	/* Back to front: background, things below windows, windows, the bar and menus, a
 	 * fullscreen window, the launcher grid, what is being dragged, the lock screen. */
 	scene = wlr_scene_create();
+	/* The colours of a screen, for "Night light" (wlsunset). */
+	wlr_scene_set_gamma_control_manager_v1(scene, wlr_gamma_control_manager_v1_create(display));
 	layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND] = wlr_scene_tree_create(&scene->tree);
 	layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM] = wlr_scene_tree_create(&scene->tree);
 	view_tree = wlr_scene_tree_create(&scene->tree);

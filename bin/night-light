@@ -1,0 +1,10 @@
+#!/bin/sh
+# "Night light" in Settings (src/vola-settings.c): warmer colours, which are easier on the
+# eyes in the dark. Becomes wlsunset, one small process, or ends at once when the setting
+# is off: then nothing runs. Started by autostart and again by Settings at a change.
+# The file holds "evening" (from 20:00 to 7:00) or "always".
+case $(cat "${XDG_CONFIG_HOME:-$HOME/.config}/vola/nightlight" 2>/dev/null) in
+evening) exec wlsunset -t 4000 -T 6500 -S 07:00 -s 20:00 -d 1800 ;;
+# wlsunset has no "always": a day of one minute, at an hour when few look at the screen.
+always) exec wlsunset -t 4000 -T 6500 -S 04:00 -s 04:01 -d 30 ;;
+esac

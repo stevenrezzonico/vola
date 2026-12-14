@@ -16,7 +16,7 @@
 #include <gtk/gtk.h>
 
 enum kind { CHOICE, FLAG };
-enum apply { THEME, IDLE, NONE };
+enum apply { THEME, IDLE, NIGHT, NONE };
 
 /* A CHOICE lists "label<TAB>value" lines; def is the value that means "no file".
  * A FLAG is a switch; def is what the file holds when it exists. Most flags are on when
@@ -34,7 +34,9 @@ static const char FONTS[] = "Inter\tinter\nNimbus Sans (like Helvetica)\tnimbus"
 static const char SIZES[] = "Small\tsmall\nNormal\tnormal\nLarge\tlarge";
 static const char DOCKS[] = "Small\t40\nMedium\t48\nLarge\t64";
 static const char HIDES[] = "Always in sight\toff\nHidden until the pointer is at the bottom\ton\nHidden while a window is maximized\tsmart";
-static const char DATES[] = "Sat 12 Dec\tdmy\nSat Dec 12\tmdy\n2026-12-12\tiso";
+static const char DATES[] = "None\tnone\nThu 31 Dec\tdmy\nThu Dec 31\tmdy\n31/12/2026\tdmyn\n12/31/2026\tmdyn\n2026-12-31\tiso";
+static const char SEPS[] = "As shown in Date\tdefault\nSlash: 31/12/2026\tslash\nDot: 31.12.2026\tdot\nDash: 31-12-2026\tdash\nSpace: 31 12 2026\tspace";
+static const char NIGHTS[] = "Off\toff\nIn the evening and at night (20:00 to 7:00)\tevening\nAlways\talways";
 static const char SPEEDS[] = "Slowest\t-1\nSlow\t-0.5\nNormal\t0\nFast\t0.5\nFastest\t1";
 static const char LOCKS[] = "1 minute\t60\n2 minutes\t120\n5 minutes\t300\n10 minutes\t600\n30 minutes\t1800\n1 hour\t3600";
 static const char OFFS[] = "30 seconds after the lock\t30\n5 minutes after the lock\t300\n15 minutes after the lock\t900\nNever\tnever";
@@ -53,8 +55,10 @@ static const struct opt opts[] = {
 	{"Appearance", "Text size", "size", "normal", CHOICE, false, SIZES, THEME},
 	{BAR, "Dock size", "docksize", "48", CHOICE, false, DOCKS, THEME},
 	{BAR, "Dock", "dockhide", "off", CHOICE, false, HIDES, THEME},
+	{"Displays", "Night light", "nightlight", "off", CHOICE, false, NIGHTS, NIGHT}, /* bin/night-light */
 	{BAR, "12-hour clock", "clock", "12", FLAG, false, NULL, THEME},
 	{BAR, "Date", "date", "dmy", CHOICE, false, DATES, THEME},
+	{BAR, "Date separator", "datesep", "default", CHOICE, false, SEPS, THEME}, /* the dates made of numbers */
 	{BAR, "Battery percentage in the bar", "batterypercent", "no", FLAG, true, NULL, THEME},
 	{BAR, "Do not disturb", "dnd", "on", FLAG, false, NULL, THEME},
 	{MOUSE, "Pointer speed", "pointer", "0", CHOICE, false, SPEEDS, THEME},
@@ -192,6 +196,8 @@ static void apply(const struct opt *o)
 		return; /* the file is all: its reader looks at it when it runs */
 	if (o->apply == IDLE)
 		run("pkill -x swayidle; exec idle-lock >/dev/null 2>&1"); /* the new times */
+	else if (o->apply == NIGHT)
+		run("pkill -x wlsunset; exec night-light >/dev/null 2>&1");
 	else
 		apply_theme();
 }
@@ -722,9 +728,115 @@ static gboolean login_switched(GtkSwitch *sw, gboolean on, gpointer data)
 	return FALSE;
 }
 
+/* --- time zone --------------------------------------------------------------------
+ * The file "timezone" holds a zone's name (Europe/Zurich): .profile exports it as TZ at
+ * login, and the bar reads it at once. No file: the system's zone. */
+
+#define ZONES "/usr/share/zoneinfo"
+static GtkWidget *zone_city;
+
+/* The zones under dir, as "label<TAB>Region/City" lines: sorted, folders gone into. */
+static void zone_list(GString *out, const char *dir, const char *prefix)
+{
+	GDir *d = g_dir_open(dir, 0, NULL);
+	const char *name;
+	GPtrArray *found = g_ptr_array_new_with_free_func(g_free);
+	while (d && (name = g_dir_read_name(d)))
+		g_ptr_array_add(found, g_strdup(name));
+	if (d)
+		g_dir_close(d);
+	g_ptr_array_sort(found, by_name);
+	for (guint i = 0; i < found->len; i++) {
+		char *path = g_build_filename(dir, found->pdata[i], NULL), *id = g_strconcat(prefix, "/", found->pdata[i], NULL);
+		if (g_file_test(path, G_FILE_TEST_IS_DIR)) {
+			zone_list(out, path, id);
+		} else {
+			char *label = g_strdelimit(g_strdup(strchr(id, '/') + 1), "_", ' '); /* "Argentina/Buenos Aires" */
+			g_string_append_printf(out, "%s\t%s\n", label, id);
+			g_free(label);
+		}
+		g_free(path);
+		g_free(id);
+	}
+	g_ptr_array_free(found, TRUE);
+}
+
+static void zone_city_changed(GtkComboBox *combo, gpointer data)
+{
+	const char *id = gtk_combo_box_get_active_id(combo);
+	if (id) {
+		set_value("timezone", id, "");
+		apply_theme();
+	}
+}
+
+/* The cities of the chosen region; "As the system" has none and removes the file. */
+static void zone_region_changed(GtkComboBox *combo, gpointer data)
+{
+	const char *region = gtk_combo_box_get_active_id(combo);
+	g_signal_handlers_block_by_func(zone_city, zone_city_changed, NULL);
+	gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(zone_city));
+	if (region && region[0]) {
+		char *dir = g_build_filename(ZONES, region, NULL);
+		GString *list = g_string_new(NULL);
+		zone_list(list, dir, region);
+		char **lines = g_strsplit(list->str, "\n", -1);
+		for (char **l = lines; *l; l++) {
+			char *tab = strchr(*l, '\t');
+			if (tab) {
+				*tab = 0;
+				gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(zone_city), tab + 1, *l);
+			}
+		}
+		g_strfreev(lines);
+		g_string_free(list, TRUE);
+		g_free(dir);
+	} else if (!data) { /* not while the row is made */
+		set_value("timezone", "", "");
+		apply_theme();
+	}
+	gtk_widget_set_sensitive(zone_city, region && region[0]);
+	g_signal_handlers_unblock_by_func(zone_city, zone_city_changed, NULL);
+}
+
+static void add_zone(GtkWidget *page)
+{
+	static const char *const regions[] = {"Africa", "America", "Antarctica", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"};
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6), *region = gtk_combo_box_text_new();
+	char *now = get_value("timezone", ""), *slash = strchr(now, '/');
+	zone_city = gtk_combo_box_text_new();
+	g_signal_connect(zone_city, "changed", G_CALLBACK(zone_city_changed), NULL);
+	gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(region), "", "As the system");
+	for (gsize i = 0; i < G_N_ELEMENTS(regions); i++) {
+		char *dir = g_build_filename(ZONES, regions[i], NULL);
+		if (g_file_test(dir, G_FILE_TEST_IS_DIR))
+			gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(region), regions[i], regions[i]);
+		g_free(dir);
+	}
+	if (slash)
+		*slash = 0;
+	if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(region), now))
+		gtk_combo_box_set_active_id(GTK_COMBO_BOX(region), "");
+	zone_region_changed(GTK_COMBO_BOX(region), region); /* fills the cities, changes nothing */
+	if (slash) {
+		*slash = '/';
+		g_signal_handlers_block_by_func(zone_city, zone_city_changed, NULL);
+		gtk_combo_box_set_active_id(GTK_COMBO_BOX(zone_city), now);
+		g_signal_handlers_unblock_by_func(zone_city, zone_city_changed, NULL);
+	}
+	g_signal_connect(region, "changed", G_CALLBACK(zone_region_changed), NULL);
+	gtk_widget_set_size_request(zone_city, 200, -1);
+	gtk_box_pack_start(GTK_BOX(box), region, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(box), zone_city, FALSE, FALSE, 0);
+	row(page, "Time zone", box);
+	g_free(now);
+}
+
 /* What a page has besides the settings in opts[]. */
 static void add_extras(GtkWidget *page, const char *name)
 {
+	if (!strcmp(name, BAR) && g_file_test(ZONES "/Europe", G_FILE_TEST_IS_DIR)) /* the package tzdata */
+		add_zone(page);
 	if (!strcmp(name, LOCK) && g_file_test("/usr/local/sbin/autologin", G_FILE_TEST_EXISTS)) {
 		GtkWidget *sw = gtk_switch_new();
 		gtk_switch_set_active(GTK_SWITCH(sw), login_is_on());

@@ -12,6 +12,7 @@
  * Files are copied and moved in a thread, never over an existing file without asking;
  * "Move to Trash" is the only way to delete outside the Trash. */
 #include <gtk/gtk.h>
+#include <gio/gdesktopappinfo.h>
 #include <gdk/gdkwayland.h>
 #include <glib/gstdio.h>
 #include <libdbusmenu-glib/dbusmenu-glib.h>
@@ -1052,6 +1053,181 @@ static void cmd_info(void)
 	g_clear_object(&f);
 }
 
+/* --- archives, and Open With ------------------------------------------------ */
+
+/* The name an archive unpacks under: "photos.tar.gz" gives "photos". NULL: not an archive
+ * this program unpacks. Free the result. */
+static char *archive_stem(const char *name)
+{
+	static const char *const ends[] = {".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar", ".zip", ".7z"};
+	size_t n = strlen(name);
+	for (gsize i = 0; i < G_N_ELEMENTS(ends); i++) {
+		size_t e = strlen(ends[i]);
+		if (n > e && !g_ascii_strcasecmp(name + n - e, ends[i]))
+			return g_strndup(name, n - e);
+	}
+	return NULL;
+}
+
+/* "photos.zip", then "photos 2.zip": the first that is free in folder. */
+static GFile *free_name(GFile *folder, const char *stem, const char *end)
+{
+	for (int i = 1;; i++) {
+		char *try = i > 1 ? g_strdup_printf("%s %d%s", stem, i, end) : g_strconcat(stem, end, NULL);
+		GFile *f = g_file_get_child(folder, try);
+		g_free(try);
+		if (!g_file_query_exists(f, NULL))
+			return f;
+		g_object_unref(f);
+	}
+}
+
+/* 7z or tar on a thread, so the window goes on. The task's data: the folder to run in,
+ * then the command. */
+static void tool_run(GTask *task, gpointer source, gpointer data, GCancellable *c)
+{
+	char **v = data, *err = NULL;
+	int code = 0;
+	if (g_spawn_sync(v[0], v + 1, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL, NULL, &err, &code, NULL) && !code)
+		g_clear_pointer(&err, g_free);
+	else if (!err || !err[0])
+		g_free(err), err = g_strdup_printf("\"%s\" did not run.", v[1]);
+	g_task_return_pointer(task, err, g_free);
+}
+
+static void tool_done(GObject *source, GAsyncResult *result, gpointer failed)
+{
+	char *err = g_task_propagate_pointer(G_TASK(result), NULL);
+	busy = FALSE;
+	if (err)
+		tell(failed, g_strstrip(err));
+	g_free(err);
+	load();
+}
+
+/* Takes v: the folder, the command, NULL. */
+static void tool_start(GPtrArray *v, const char *doing, const char *failed)
+{
+	busy = TRUE;
+	gtk_label_set_text(GTK_LABEL(status), doing);
+	GTask *task = g_task_new(NULL, NULL, tool_done, (gpointer)failed);
+	g_ptr_array_add(v, NULL);
+	g_task_set_task_data(task, g_ptr_array_free(v, FALSE), (GDestroyNotify)g_strfreev);
+	g_task_run_in_thread(task, tool_run);
+	g_object_unref(task);
+}
+
+/* The chosen files into one zip beside them: "name.zip" for one, "Archive.zip" for more. */
+static void cmd_compress(void)
+{
+	GList *files = chosen();
+	if (files && !busy) {
+		char *first = g_file_get_basename(files->data);
+		GFile *zip = free_name(dir, files->next ? "Archive" : first, ".zip");
+		GPtrArray *v = g_ptr_array_new();
+		g_ptr_array_add(v, g_file_get_path(dir));
+		for (const char *const *a = (const char *const[]){"7z", "a", "-tzip", "-bso0", "-bsp0", "--", NULL}; *a; a++)
+			g_ptr_array_add(v, g_strdup(*a));
+		g_ptr_array_add(v, g_file_get_path(zip));
+		for (GList *l = files; l; l = l->next) {
+			char *name = g_file_get_basename(l->data);
+			g_ptr_array_add(v, g_strconcat("./", name, NULL)); /* a name is never a switch or a list of files */
+			g_free(name);
+		}
+		tool_start(v, "Compressing…", "The archive could not be made.");
+		g_object_unref(zip);
+		g_free(first);
+	}
+	g_list_free_full(files, g_object_unref);
+}
+
+/* Unpack an archive into a new folder beside it, named after it. FALSE: f is no archive. */
+static gboolean extract(GFile *f)
+{
+	char *name = g_file_get_basename(f), *stem = archive_stem(name), *lower = g_ascii_strdown(name, -1);
+	if (stem && !busy) {
+		GFile *parent = g_file_get_parent(f), *to = free_name(parent, stem, "");
+		GError *error = NULL;
+		if (!g_file_make_directory(to, NULL, &error)) {
+			tell("The archive could not be unpacked.", error->message);
+		} else {
+			GPtrArray *v = g_ptr_array_new();
+			g_ptr_array_add(v, g_file_get_path(parent));
+			if (g_str_has_suffix(lower, ".zip") || g_str_has_suffix(lower, ".7z")) {
+				for (const char *const *a = (const char *const[]){"7z", "x", "-y", "-bso0", "-bsp0", NULL}; *a; a++)
+					g_ptr_array_add(v, g_strdup(*a));
+				g_ptr_array_add(v, g_strconcat("-o", g_file_peek_path(to), NULL));
+				g_ptr_array_add(v, g_strdup("--"));
+				g_ptr_array_add(v, g_file_get_path(f));
+			} else {
+				g_ptr_array_add(v, g_strdup("tar"));
+				g_ptr_array_add(v, g_strdup("-xf"));
+				g_ptr_array_add(v, g_file_get_path(f));
+				g_ptr_array_add(v, g_strdup("-C"));
+				g_ptr_array_add(v, g_file_get_path(to));
+			}
+			tool_start(v, "Unpacking…", "The archive could not be unpacked.");
+		}
+		g_clear_error(&error);
+		g_object_unref(parent);
+		g_object_unref(to);
+	}
+	g_free(name);
+	g_free(lower);
+	gboolean known = stem != NULL;
+	g_free(stem);
+	return known;
+}
+
+static void cmd_extract(void)
+{
+	GList *files = chosen();
+	if (files && !extract(files->data))
+		tell("This is not an archive Files can unpack.", "It unpacks zip, 7z and tar archives.");
+	g_list_free_full(files, g_object_unref);
+}
+
+static void open_with(GtkMenuItem *item, gpointer app)
+{
+	GList *files = chosen();
+	GError *error = NULL;
+	if (!g_app_info_launch(app, files, NULL, &error))
+		tell("The application did not start.", error->message);
+	g_clear_error(&error);
+	g_list_free_full(files, g_object_unref);
+}
+
+/* "Open With" and under it the applications that say they open this kind of file. */
+static void add_open_with(GtkWidget *menu)
+{
+	GFile *f;
+	GFileInfo *info = facts_of_chosen(&f);
+	const char *type = info && g_file_info_get_file_type(info) != G_FILE_TYPE_DIRECTORY ? g_file_info_get_content_type(info) : NULL;
+	GList *apps = type ? g_app_info_get_all_for_type(type) : NULL;
+	GtkWidget *sub = NULL;
+	for (GList *l = apps; l; l = l->next) {
+		/* Not a program for the terminal (micro): GLib knows no terminal to start it in here. */
+		if (!g_app_info_should_show(l->data) ||
+				(G_IS_DESKTOP_APP_INFO(l->data) && g_desktop_app_info_get_boolean(l->data, "Terminal"))) {
+			g_object_unref(l->data);
+			continue;
+		}
+		GtkWidget *item = gtk_menu_item_new_with_label(g_app_info_get_name(l->data));
+		g_signal_connect_data(item, "activate", G_CALLBACK(open_with), l->data, (GClosureNotify)(void (*)(void))g_object_unref, 0);
+		if (!sub)
+			sub = gtk_menu_new();
+		gtk_menu_shell_append(GTK_MENU_SHELL(sub), item);
+	}
+	if (sub) {
+		GtkWidget *item = gtk_menu_item_new_with_label("Open With");
+		gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), sub);
+		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+	}
+	g_list_free(apps);
+	g_clear_object(&info);
+	g_clear_object(&f);
+}
+
 /* --- the commands of the menus ---------------------------------------------- */
 
 static void cmd_new_window(void)
@@ -1089,6 +1265,8 @@ static void cmd_open(void)
 			go(l->data, TRUE);
 			break;
 		}
+		if (extract(l->data)) /* as the Finder: opening an archive unpacks it */
+			break;
 		char *uri = g_file_get_uri(l->data);
 		GError *error = NULL;
 		if (!g_app_info_launch_default_for_uri(uri, NULL, &error))
@@ -1248,6 +1426,8 @@ static const struct cmd {
 	{"File", "Quick Look", GDK_KEY_space, 0, cmd_look},
 	{"File", "Get Info", GDK_KEY_i, GDK_CONTROL_MASK, cmd_info},
 	{"File", "Rename…", GDK_KEY_F2, 0, cmd_rename},
+	{"File", "Compress", 0, 0, cmd_compress},
+	{"File", "Unpack Archive", 0, 0, cmd_extract},
 	{"File", "Move to Trash", GDK_KEY_Delete, 0, cmd_trash},
 	{"File", "Empty Trash…", 0, 0, cmd_empty_trash},
 	{"File", NULL, 0, 0, NULL},
@@ -1415,12 +1595,14 @@ static gboolean on_button(GtkWidget *w, GdkEventButton *e, gpointer data)
 		}
 		gtk_tree_path_free(path);
 		menu_add(menu, "Open", cmd_open);
+		add_open_with(menu);
 		menu_add(menu, "Quick Look", cmd_look);
 		menu_add(menu, "Get Info", cmd_info);
 		menu_add(menu, NULL, NULL);
 		menu_add(menu, "Cut", cmd_cut);
 		menu_add(menu, "Copy", cmd_copy);
 		menu_add(menu, "Rename…", cmd_rename);
+		menu_add(menu, "Compress", cmd_compress);
 		menu_add(menu, NULL, NULL);
 		menu_add(menu, in_trash() ? "Delete for Good…" : "Move to Trash", cmd_trash);
 	} else {
@@ -1433,7 +1615,8 @@ static gboolean on_button(GtkWidget *w, GdkEventButton *e, gpointer data)
 			menu_add(menu, "Empty Trash…", cmd_empty_trash);
 	}
 	gtk_widget_show_all(menu);
-	g_signal_connect(menu, "deactivate", G_CALLBACK(gtk_widget_destroy), NULL);
+	/* Not "deactivate": that comes before the chosen line runs, and a destroyed menu runs nothing. */
+	g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), NULL);
 	gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)e);
 	return TRUE;
 }
@@ -1857,6 +2040,16 @@ static void self_test(void)
 	p = g_file_get_basename(bare);
 	g_assert(!strcmp(p, "none copy"));
 	g_free(p);
+	char *stem = archive_stem("Photos.TAR.gz"), *zip = archive_stem("a.zip");
+	GFile *one = free_name(deep, "fresh", ".zip"), *two = free_name(deep, "note", ".txt");
+	g_assert(!strcmp(stem, "Photos") && !strcmp(zip, "a") && !archive_stem("notes.txt") && !archive_stem(".zip"));
+	p = g_file_get_basename(two);
+	g_assert(!strcmp(p, "note 2.txt") && !g_file_query_exists(one, NULL));
+	g_free(p);
+	g_free(stem);
+	g_free(zip);
+	g_object_unref(one);
+	g_object_unref(two);
 	struct tally sum = {0, 0}; /* a, c, two times in and deep, three files of three bytes */
 	tally_tree(root, NULL, &sum);
 	g_assert(sum.bytes == 9 && sum.items == 9);

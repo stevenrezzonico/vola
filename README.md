@@ -125,8 +125,8 @@ fingers on the desktop, an on-screen keyboard.
 | The three buttons of a title bar | Red closes, yellow minimizes (the dock's icon brings the window back), green maximizes; under the pointer they show ×, − and + |
 | Drag a window's edge or corner | Resize |
 | Super and drag with the left button; with the right button | Move the window from anywhere in it; resize it by the nearest corner |
-| Print | Screenshot of the screen to `~/Pictures` |
-| Shift+Print | Screenshot of a region to `~/Pictures` |
+| Print | Screenshot of the screen to `~/Pictures` and onto the clipboard; a notification names the file |
+| Shift+Print | The same for a region that is dragged out (Esc: none) |
 | Volume up, down, mute | `wpctl` on the default sink, 5% steps, capped at 100%; a held key keeps stepping. The volume panel shows the new level for a moment |
 | Microphone mute | `wpctl` on the default source |
 | Brightness up, down | `brightnessctl`, 5% steps; a held key keeps stepping |
@@ -171,7 +171,10 @@ icon), Ctrl+I its kind, size, place, date, owner and access; a folder's size is 
 is open. Files can be dragged from one window into another, or in from another program: within one disk
 they move, to another disk they are copied. Its menus, File, Edit, View and Go, are in the menu
 bar. It copies and moves in the background, asks before it replaces a file, and deletes by moving to the
-Trash (`~/.local/share/Trash`; Empty Trash is in the File menu). It runs only while a window is open.
+Trash (`~/.local/share/Trash`; Empty Trash is in the File menu). A right click on a file offers Open With:
+the applications that open that kind of file. Compress (right click, or the File menu) packs the chosen
+files into one zip beside them. Opening a zip, 7z or tar archive unpacks it into a new folder named after
+it (also Unpack Archive in the File menu). It runs only while a window is open.
 
 ![The file manager in dark mode](docs/screenshots/65-files-dark.png)
 
@@ -183,7 +186,9 @@ in `~/.config/vola/dock`, one application id per line (the name of its `.desktop
 
 A menu opens where the pointer is. A click anywhere outside a menu closes it. The Wi-Fi icon shows the signal
 in four steps, the battery icon the charge in ten, and the Bluetooth icon is bright while a device is
-connected. The part under the pointer is highlighted.
+connected. The part under the pointer is highlighted. A click on the date and time opens a calendar of
+the month: `<` and `>` go a month back and on, a click on the month's name comes back to this month. Its
+week starts on Sunday where the date is written with the month first, otherwise on Monday.
 
 Settings is a window (`vola-settings`, GTK 3; Super+I, System Settings in the Vola menu, or the dock) with a page per
 subject. It runs only while it is open. A change takes effect at once, and each setting is one small file
@@ -200,7 +205,8 @@ in `~/.config/vola`:
 | Font, Text size | Inter or Nimbus Sans (like Helvetica); small, normal, large |
 | Dock size | small, medium, large (icons of 40, 48, 64 pixels) |
 | Dock | always in sight; hidden until the pointer is at the bottom edge of the screen, anywhere along it; or hidden only while a window is maximized, so an empty desktop shows it. In the two hiding ways windows use the whole height. The first two are also in the menu of the dock's first icon |
-| 12-hour clock, Date | on or off; `Sat 12 Dec`, `Sat Dec 12`, `2026-12-12` |
+| 12-hour clock, Date, Date separator | on or off; none, `Thu 31 Dec`, `Thu Dec 31`, `31/12/2026`, `12/31/2026`, `2026-12-31`; for the dates made of numbers a slash, dot, dash or space |
+| Time zone | as the system, or a region and a city. The bar follows at once, other programs at the next login (`~/.config/vola/timezone`, exported as `TZ`) |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
 | Lock screen, Picture | plain colour (light or dark with the mode), or a picture behind the password ring: one of Vola's five, a PNG or JPEG from `~/Pictures`, or one from anywhere through "Choose a file…" |
 | Battery percentage in the bar | on: the charge as a number beside the battery; off: the battery alone |
@@ -211,6 +217,7 @@ in `~/.config/vola`:
 | Brightness | a slider, where the machine has a backlight |
 | Volume, Mute | a slider and a switch for the default output |
 | Log in automatically | no password question on tty1 at the start. Only the first login after a start is automatic: after Log Out the password question comes. The switch opens a window that asks for your password. In a terminal: `doas autologin on` or `off`. Anyone who can switch the computer on then gets your session; the lock after idle time and tty2 still ask |
+| Night light | off, from 20:00 to 7:00, or always: warmer colours (`wlsunset`, one small process while it is on) |
 | Resolution, Scale | of each display: the sizes it lists; 100, 125, 150 or 200 %. Kept in `~/.config/vola/outputs` and set again at login |
 | On or off, Position | with two or more displays: each one on or off, and right of, left of, above or below the first |
 | Sound devices, Wi-Fi, Bluetooth | buttons that open those menus |
@@ -255,7 +262,7 @@ system/              files for /etc, mirroring their paths
 home/                templates for ~, mirroring their paths
 theme/palette.sh     the palette and fonts: the only place a colour is written
 theme/render.sh      renders home/ templates and the window buttons from the palette
-bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, launcher, appimage-sync, vola-update, measure.sh, verify.sh
+bin/                 usb-mount, battery-watch, wifi-menu, bt-menu, sound-menu, app-menu, theme-toggle, idle-lock, night-light, screenshot, launcher, appimage-sync, vola-update, measure.sh, verify.sh
 icons/whitesur.sh    fetches and packs the WhiteSur icon theme (see Icons)
 src/                 vola-wm.c: the compositor (on wlroots); vola-bar.c: the menu bar, the dock, their menus and the desktop background, one C program; vola-settings.c: the Settings window (GTK 3); vola-files.c: the file manager (GTK 3); vola-apps.c: the application grid; vola-dialog.c: message, question and password windows, also for scripts (usage at the top of the file); build.sh compiles them
 test.sh              self-checks that need no Alpine system

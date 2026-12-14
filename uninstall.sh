@@ -73,7 +73,7 @@ done
 undo /usr/local/sbin/usb-mount
 undo /usr/local/sbin/autologin
 undo /etc/vola-release
-for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock appimage-sync launcher desktop-menu session-end \
+for f in battery-watch wifi-menu bt-menu sound-menu app-menu theme-toggle idle-lock night-light screenshot appimage-sync launcher desktop-menu session-end \
 	vola-bar vola-apps vola-wm vola-settings vola-files vola-dialog vola-update; do
 	undo "/usr/local/bin/$f"
 done

@@ -69,6 +69,8 @@ grep -q "^font_size 13\$" "$s/vola/bar.conf" || fail "text size: large"
 grep -q "^font Nimbus Sans\$" "$s/vola/bar.conf" || fail "font: Nimbus Sans"
 grep -q "^time %I:%M %p\$" "$s/vola/bar.conf" || fail "clock: 12 hours"
 grep -q "^date %Y-%m-%d\$" "$s/vola/bar.conf" || fail "date: iso"
+(d=$(mktemp -d) && mkdir -p "$d/vola" && echo dmyn >"$d/vola/date" && echo dot >"$d/vola/datesep" && XDG_CONFIG_HOME=$d . theme/palette.sh && [ "$clock_date" = "%d.%m.%Y" ] &&
+	echo none >"$d/vola/date" && . theme/palette.sh && [ -z "$clock_date" ] && rm -r "$d") || fail "date: separator, and none"
 grep -q "^dock_hide 1\$" "$s/vola/bar.conf" || fail "dock: hides"
 (d=$(mktemp -d) && mkdir -p "$d/vola" && echo smart >"$d/vola/dockhide" && XDG_CONFIG_HOME=$d . theme/palette.sh && rm -r "$d" && [ "$dock_hide" = 2 ]) || fail "dock: hides while a window is maximized"
 grep -q "^battery_percent 0\$" "$s/vola/bar.conf" || fail "battery percentage: off"

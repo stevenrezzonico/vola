@@ -3,6 +3,11 @@
 # mkrundir creates a private runtime directory and prints its path.
 [ -n "${XDG_RUNTIME_DIR:-}" ] || { XDG_RUNTIME_DIR=$(mkrundir) && export XDG_RUNTIME_DIR; }
 
+# "Time zone" in Settings: a zone's name such as Europe/Zurich. Without the file the
+# system's zone holds (setup-timezone).
+_tz=$(cat "$HOME/.config/vola/timezone" 2>/dev/null) || true
+case $_tz in '' | /* | *..* | *[!A-Za-z0-9_+/-]*) ;; *) export TZ="$_tz" ;; esac
+
 # tty1 only: other ttys stay plain shells, which is also the way out of a broken session.
 # Without the compositor (uninstall.sh was run) tty1 is a plain shell too.
 if [ "$(tty)" = /dev/tty1 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && command -v vola-wm >/dev/null; then

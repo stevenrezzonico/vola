@@ -66,9 +66,20 @@ esac
 # "Clock" and "Date": strftime formats for the bar.
 clock_time=%H:%M
 [ "$(cat "$_conf/clock" 2>/dev/null)" != 12 ] || clock_time="%I:%M %p"
+# "Date separator" is for the dates made of numbers; without one each keeps its usual sign.
+case $(cat "$_conf/datesep" 2>/dev/null) in
+slash) _sep=/ ;;
+dot) _sep=. ;;
+dash) _sep=- ;;
+space) _sep=" " ;;
+*) _sep= ;;
+esac
 case $(cat "$_conf/date" 2>/dev/null) in
+none) clock_date= ;;
 mdy) clock_date="%a %b %e" ;;
-iso) clock_date=%Y-%m-%d ;;
+dmyn) clock_date="%d${_sep:-/}%m${_sep:-/}%Y" ;;
+mdyn) clock_date="%m${_sep:-/}%d${_sep:-/}%Y" ;;
+iso) clock_date="%Y${_sep:--}%m${_sep:--}%d" ;;
 *) clock_date="%a %e %b" ;;
 esac
 
