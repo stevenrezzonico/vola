@@ -294,6 +294,17 @@ static void update_status(void)
 enum { THUMBS_MAX = 300 };
 static GPtrArray *thumbs; /* GFile: the pictures of the folder that is being read */
 struct thumb { GFile *file; GdkPixbuf *big, *small; GCancellable *stop; };
+/* The scaled pictures of the open folder, by address: the folder is read again at each
+ * change in it, and must not scale them all again. */
+struct kept { GdkPixbuf *big, *small; gint64 time; };
+static GHashTable *kept;
+static void kept_free(gpointer data)
+{
+	struct kept *k = data;
+	g_object_unref(k->big);
+	g_object_unref(k->small);
+	g_free(k);
+}
 
 static gboolean thumb_show(gpointer data)
 {
@@ -307,6 +318,11 @@ static gboolean thumb_show(gpointer data)
 		gboolean same = g_file_equal(f, t->file);
 		g_object_unref(f);
 		if (same) {
+			struct kept *k = g_new(struct kept, 1);
+			k->big = g_object_ref(t->big);
+			k->small = g_object_ref(t->small);
+			gtk_tree_model_get(m, &it, COL_TIME, &k->time, -1);
+			g_hash_table_replace(kept, g_file_get_uri(t->file), k);
 			gtk_list_store_set(store, &it, COL_ICON, t->big, COL_SMALL, t->small, -1);
 			break;
 		}
@@ -371,12 +387,22 @@ static void files_ready(GObject *source, GAsyncResult *result, gpointer data)
 		char *kind = folder ? g_strdup("Folder") : type ? g_content_type_get_description(type) : g_strdup("Document");
 		GDateTime *when = g_file_info_get_modification_date_time(info);
 		GIcon *icon = icon_of(info, folder);
-		gtk_list_store_insert_with_values(store, NULL, -1, COL_ICON, icon_named(icon, ICON_PX), COL_SMALL, icon_named(icon, SMALL_PX),
+		gint64 time = when ? g_date_time_to_unix(when) : 0;
+		struct kept *k = NULL;
+		if (!folder && type && g_str_has_prefix(type, "image/")) {
+			char *uri = g_file_get_uri(f);
+			k = g_hash_table_lookup(kept, uri);
+			g_free(uri);
+			if (k && k->time != time)
+				k = NULL; /* the picture was changed */
+			if (!k && thumbs && g_hash_table_size(kept) + thumbs->len < THUMBS_MAX)
+				g_ptr_array_add(thumbs, g_object_ref(f));
+		}
+		gtk_list_store_insert_with_values(store, NULL, -1, COL_ICON, k ? k->big : icon_named(icon, ICON_PX),
+			COL_SMALL, k ? k->small : icon_named(icon, SMALL_PX),
 			COL_NAME, g_file_info_get_display_name(info), COL_FILE, f, COL_DIR, folder, COL_KEY, key,
 			COL_SIZE, folder ? (guint64)0 : (guint64)g_file_info_get_size(info),
-			COL_TIME, when ? g_date_time_to_unix(when) : (gint64)0, COL_KIND, kind, -1);
-		if (!folder && type && g_str_has_prefix(type, "image/") && thumbs && thumbs->len < THUMBS_MAX)
-			g_ptr_array_add(thumbs, g_object_ref(f));
+			COL_TIME, time, COL_KIND, kind, -1);
 		if (when)
 			g_date_time_unref(when);
 		g_object_unref(icon);
@@ -497,6 +523,7 @@ static void go(GFile *to, gboolean remember)
 		g_list_free_full(g_steal_pointer(&forward), g_object_unref);
 	}
 	g_set_object(&dir, to);
+	g_hash_table_remove_all(kept);
 	GFile *home = home_dir(), *trash = trash_dir();
 	char *name = g_file_get_basename(dir), *path = g_file_get_path(dir);
 	const char *shown_name = g_file_equal(dir, trash) ? "Trash" : g_file_equal(dir, home) ? "Home" : !strcmp(name, "/") ? "Computer" : name;
@@ -715,6 +742,44 @@ static char *disk_of(GFile *f)
 	char *id = info ? g_strdup(g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_ID_FILESYSTEM)) : NULL;
 	g_clear_object(&info);
 	return id;
+}
+/* The list unselects the other rows at a press on one of them, before a drag of them all
+ * can start: the selection is held until the button is let go or the drag has ended. */
+static gboolean list_dragged;
+static gboolean hold(GtkTreeSelection *s, GtkTreeModel *m, GtkTreePath *p, gboolean now, gpointer data) { return FALSE; }
+static gboolean list_press(GtkWidget *w, GdkEventButton *e, gpointer data)
+{
+	GtkTreeSelection *rows = gtk_tree_view_get_selection(GTK_TREE_VIEW(w));
+	GtkTreePath *path = NULL;
+	if (e->button == 1 && e->type == GDK_BUTTON_PRESS && !(e->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK))
+		&& e->window == gtk_tree_view_get_bin_window(GTK_TREE_VIEW(w))
+		&& gtk_tree_view_get_path_at_pos(GTK_TREE_VIEW(w), (int)e->x, (int)e->y, &path, NULL, NULL, NULL)
+		&& gtk_tree_selection_path_is_selected(rows, path) && gtk_tree_selection_count_selected_rows(rows) > 1) {
+		list_dragged = FALSE;
+		gtk_tree_selection_set_select_function(rows, hold, NULL, NULL);
+	}
+	if (path)
+		gtk_tree_path_free(path);
+	return FALSE;
+}
+static void list_drag_begin(GtkWidget *w, GdkDragContext *ctx, gpointer data) { list_dragged = TRUE; }
+static void list_drag_end(GtkWidget *w, GdkDragContext *ctx, gpointer data)
+{
+	gtk_tree_selection_set_select_function(gtk_tree_view_get_selection(GTK_TREE_VIEW(w)), NULL, NULL, NULL);
+}
+static gboolean list_release(GtkWidget *w, GdkEventButton *e, gpointer data)
+{
+	GtkTreeSelection *rows = gtk_tree_view_get_selection(GTK_TREE_VIEW(w));
+	GtkTreePath *path = NULL;
+	if (e->button != 1 || gtk_tree_selection_get_select_function(rows) != hold)
+		return FALSE;
+	gtk_tree_selection_set_select_function(rows, NULL, NULL, NULL);
+	if (!list_dragged && gtk_tree_view_get_path_at_pos(GTK_TREE_VIEW(w), (int)e->x, (int)e->y, &path, NULL, NULL, NULL)) {
+		gtk_tree_selection_unselect_all(rows); /* a plain click after all: this row alone */
+		gtk_tree_selection_select_path(rows, path);
+		gtk_tree_path_free(path);
+	}
+	return FALSE;
 }
 struct drop { GList *files; gboolean move; };
 static gboolean drop_now(gpointer data) /* after the drag has ended: transfer() may ask */
@@ -1662,7 +1727,6 @@ static void build(void)
 	list = gtk_tree_view_new_with_model(shown);
 	gtk_style_context_add_class(gtk_widget_get_style_context(list), "vf-list");
 	gtk_tree_view_set_enable_search(GTK_TREE_VIEW(list), FALSE); /* Find is the search field */
-	gtk_tree_view_set_rubber_banding(GTK_TREE_VIEW(list), TRUE);
 	gtk_tree_selection_set_mode(gtk_tree_view_get_selection(GTK_TREE_VIEW(list)), GTK_SELECTION_MULTIPLE);
 	list_column("Name", COL_NAME, COL_NAME, NULL, 220);
 	list_column("Date Modified", COL_TIME, 0, cell_time, 180);
@@ -1680,6 +1744,10 @@ static void build(void)
 	gtk_tree_view_enable_model_drag_source(GTK_TREE_VIEW(list), GDK_BUTTON1_MASK, uris, 1, GDK_ACTION_COPY | GDK_ACTION_MOVE);
 	g_signal_connect(view, "drag-data-get", G_CALLBACK(drag_get), NULL);
 	g_signal_connect(list, "drag-data-get", G_CALLBACK(drag_get), NULL);
+	g_signal_connect(list, "button-press-event", G_CALLBACK(list_press), NULL);
+	g_signal_connect(list, "button-release-event", G_CALLBACK(list_release), NULL);
+	g_signal_connect(list, "drag-begin", G_CALLBACK(list_drag_begin), NULL);
+	g_signal_connect(list, "drag-end", G_CALLBACK(list_drag_end), NULL);
 	gtk_drag_dest_set(views, GTK_DEST_DEFAULT_MOTION | GTK_DEST_DEFAULT_HIGHLIGHT, uris, 1, GDK_ACTION_COPY | GDK_ACTION_MOVE);
 	g_signal_connect(views, "drag-drop", G_CALLBACK(drag_drop), NULL);
 	g_signal_connect(views, "drag-data-received", G_CALLBACK(drag_received), NULL);
@@ -1771,6 +1839,7 @@ int main(int argc, char **argv)
 	g_set_prgname("vola-files"); /* the window's application id: the dock finds vola-files.desktop by it */
 	gtk_init(&argc, &argv);
 	icons = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	kept = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, kept_free);
 	build();
 	if (argc > 1 && !strcmp(argv[1], "--empty-trash")) { /* from the dock's menu: ask, empty, leave */
 		cmd_empty_trash();
