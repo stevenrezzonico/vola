@@ -19,8 +19,9 @@ pipewire &
 wireplumber &
 pipewire-pulse &
 
-# The bar and the desktop colour (src/vola-bar.c).
-vola-bar &
+# The bar, the dock and the desktop (src/vola-bar.c). One that a signal ended is started
+# again, unless it had run for less than two seconds: that one would only end again.
+while t=$(date +%s); vola-bar; [ $? -gt 128 ] && [ $(($(date +%s) - t)) -ge 2 ]; do :; done &
 
 # swayidle: lock when idle, then screen off (bin/idle-lock; the time is a setting).
 idle-lock &

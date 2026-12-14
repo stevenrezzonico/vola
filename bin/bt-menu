@@ -1,62 +1,59 @@
 #!/bin/sh
-# Bluetooth menu: fuzzel in front of bluetoothctl. Runs only while it is open.
-# Started by a click on the bar's Bluetooth icon.
+# Bluetooth menu: what bluetoothctl knows, as the lines of a menu that the bar draws
+# (src/vola-bar.c, "the lists of the status items"). Runs only while the bar asks.
+#   bt-menu         print the lines: label, tab, word, tab, marks (c ticked, d grey)
+#   bt-menu WORD    do what the chosen line says; lines printed then are the next menu
+# Opened by a click on the bar's Bluetooth icon, or by: vola-bar --show bt-menu
 esc=$(printf '\033')
 ctl() { timeout 15 bluetoothctl "$@" 2>/dev/null | sed "s/$esc\[[0-9;]*m//g"; }
 note() { notify-send "Bluetooth" "$1"; }
-# pick: lines are "label<TAB>action"; shows the labels, prints the chosen action.
-# As tall as the list, so the menu has no empty rows.
-pick() {
-	items=$(cat)
-	printf '%s\n' "$items" | fuzzel --dmenu ${VOLA_MENU:-} --with-nth=1 --accept-nth=2 --prompt "Bluetooth  " \
-		--lines "$(printf '%s\n' "$items" | wc -l)"
-}
 # devices [Paired]: "MAC<TAB>name" per device
 devices() { ctl devices "$@" | awk '$1 == "Device" { mac = $2; $1 = $2 = ""; sub(/^ +/, ""); print mac "\t" $0 }'; }
 
-trap 'pkill -USR2 -x vola-bar' EXIT # the bar reads the new state
-
-show=$(ctl show)
-printf '%s\n' "$show" | grep -q '^Controller' || { note "No Bluetooth adapter found."; exit 1; }
-if ! printf '%s\n' "$show" | grep -q 'Powered: yes'; then
-	[ "$(printf 'Turn Bluetooth on\ton\n' | pick)" = on ] && ctl power on >/dev/null
+if [ $# -eq 0 ]; then
+	show=$(ctl show)
+	printf '%s\n' "$show" | grep -q '^Controller' || { note "No Bluetooth adapter found."; exit 1; }
+	if ! printf '%s\n' "$show" | grep -q 'Powered: yes'; then
+		printf 'Turn Bluetooth On\ton\n'
+		exit 0
+	fi
+	# A connected device is ticked: choosing it disconnects.
+	devices Paired | while IFS="$(printf '\t')" read -r mac name; do
+		[ -n "$mac" ] || continue
+		if ctl info "$mac" | grep -q 'Connected: yes'; then
+			printf '%s\tdisconnect:%s\tc\n' "$name" "$mac"
+		else
+			printf '%s\tconnect:%s\n' "$name" "$mac"
+		fi
+	done
+	printf '%s\n' - 'Pair a New Device…	scan' 'Turn Bluetooth Off	off'
 	exit 0
 fi
 
-paired=$(devices Paired)
-action=$({
-	printf '%s\n' "$paired" | while IFS="$(printf '\t')" read -r mac name; do
-		[ -n "$mac" ] || continue
-		if ctl info "$mac" | grep -q 'Connected: yes'; then
-			printf 'Disconnect %s\tdisconnect %s\n' "$name" "$mac"
-		else
-			printf 'Connect %s\tconnect %s\n' "$name" "$mac"
-		fi
-	done
-	printf 'Pair a new device\tscan\n'
-	printf 'Turn Bluetooth off\toff\n'
-} | pick) || exit 0
-
-case $action in
-'') ;;
+trap 'pkill -USR2 -x vola-bar' EXIT # the bar reads the new state
+case $1 in
+on) ctl power on >/dev/null ;;
 off) ctl power off >/dev/null ;;
 scan)
 	note "Searching for 10 seconds. Put the device in pairing mode."
 	bluetoothctl --timeout 10 scan on >/dev/null 2>&1
-	mac=$(devices | awk -F'\t' -v paired="$paired" 'index(paired, $1) == 0 { print $2 "\t" $1 }' | pick) || exit 0
-	[ -n "$mac" ] || exit 0
+	paired=$(devices Paired)
+	found=$(devices | awk -F'\t' -v paired="$paired" 'index(paired, $1) == 0 { print $2 "\tpair:" $1 }')
+	[ -n "$found" ] || { note "No new device found."; exit 0; }
+	printf 'Pair\t\td\n%s\n' "$found"
+	;;
+pair:*)
+	mac=${1#pair:}
 	if ctl pair "$mac" | grep -q 'Pairing successful' && ctl trust "$mac" >/dev/null && ctl connect "$mac" | grep -q 'Connection successful'; then
 		note "Paired and connected."
 	else
 		note "Pairing failed. A device that asks for a PIN needs: bluetoothctl"
 	fi
 	;;
-*)
-	# "connect MAC" or "disconnect MAC"
-	# shellcheck disable=SC2086 # two words on purpose
-	if ! ctl $action | grep -q 'successful'; then
-		note "Could not ${action%% *}."
-	elif [ "${action%% *}" = connect ]; then
+connect:* | disconnect:*)
+	if ! ctl "${1%%:*}" "${1#*:}" | grep -q 'successful'; then
+		note "Could not ${1%%:*}."
+	elif [ "${1%%:*}" = connect ]; then
 		note "Connected."
 	else
 		note "Disconnected."

@@ -34,6 +34,7 @@
 #include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/wait.h>
@@ -65,6 +66,7 @@ enum {
 	/* menus */
 	ITEM_H = 24, SEP_H = 11, MENU_PAD = 5, MENU_SIDE = 22, MENU_MIN = 190, MENU_MAX = 460,
 	MAXITEM = 48, MAXLEVEL = 3, MAXTITLE = 16,
+	PICK_MENU = 1001, /* as a menu's title: a list of a status item, hung at its place */
 };
 
 /* Nerd Font code points, the same ones the yambar configuration used. */
@@ -140,7 +142,7 @@ struct seg {
 /* What a menu line does. ACT_DBUS: the application's own item, by its number. */
 enum act {
 	ACT_NONE, ACT_SHOW, ACT_NEW, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_CLOSE_ALL,
-	ACT_HIDE, ACT_RUN, ACT_PIN, ACT_UNPIN, ACT_DBUS, ACT_DESK,
+	ACT_HIDE, ACT_RUN, ACT_PIN, ACT_UNPIN, ACT_DBUS, ACT_DESK, ACT_PICK,
 };
 
 struct item {
@@ -148,7 +150,7 @@ struct item {
 	enum act act;
 	int id; /* ACT_DBUS: the item's number in the application's menu; ACT_DESK: what to do, see desk_act() */
 	struct toplevel *win;
-	char arg[160]; /* ACT_RUN: a shell command; ACT_NEW, ACT_PIN, ACT_UNPIN: an application id */
+	char arg[160]; /* ACT_RUN: a shell command; ACT_NEW, ACT_PIN, ACT_UNPIN: an application id; ACT_PICK: the word for the script */
 	bool enabled, checked, separator, submenu;
 };
 
@@ -749,10 +751,8 @@ static bool plain_name(const char *s)
 	return true;
 }
 
-/* Start a command that outlives us and leaves no zombie: fork twice. A menu of the status
- * items (wifi-menu and the others pass VOLA_MENU on to fuzzel) is told to open under the
- * pointer, against the bar; anything else is not, nor are the programs it starts. */
-static void spawn(const char *cmd, bool is_menu)
+/* Start a command that outlives us and leaves no zombie: fork twice. */
+static void spawn(const char *cmd)
 {
 	pid_t pid = fork();
 	if (pid == 0) {
@@ -761,14 +761,6 @@ static void spawn(const char *cmd, bool is_menu)
 			sigemptyset(&none);
 			sigprocmask(SIG_SETMASK, &none, NULL);
 			setsid();
-			char at[96];
-			snprintf(at, sizeof at, "--anchor=top-right --x-margin=%d --y-margin=4",
-				bar.width > pointer_x ? bar.width - pointer_x : 0);
-			unsetenv("VOLA_POINTER");
-			if (is_menu)
-				setenv("VOLA_MENU", at, 1);
-			else
-				unsetenv("VOLA_MENU");
 			execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
 		}
 		_exit(0);
@@ -2002,6 +1994,92 @@ static void menu_motion(void)
 	}
 }
 
+/* --- the lists of the status items ----------------------------------------------
+ * wifi-menu, bt-menu and sound-menu (bin/) know iwctl, bluetoothctl and wpctl; the bar
+ * draws. Run without a word, a script prints its lines: "label TAB word TAB marks", where
+ * the marks are c for a tick and d for grey, and "-" alone is a separator. The word of
+ * the chosen line is the script's argument when it runs again; what it prints then is the
+ * next list, and nothing ends it. Never through a shell: a network's name is in the word. */
+static int run(char *const argv[], bool answer);
+static const char *const pick_scripts[] = {"wifi-menu", "bt-menu", "sound-menu"};
+static struct {
+	int fd; /* the script's answer while it is read, else -1 */
+	const char *script;
+	int x; /* where the list hangs from the bar */
+	size_t len;
+	char text[8192];
+} pick = {.fd = -1};
+
+static void pick_run(const char *word)
+{
+	char w[160];
+	snprintf(w, sizeof w, "%s", word ? word : "");
+	if (pick.fd >= 0)
+		close(pick.fd);
+	pick.len = 0;
+	pick.fd = run((char *[]){(char *)pick.script, word ? w : NULL, NULL}, true);
+}
+
+/* Open a script's list under its icon; one that is not ours is not run. */
+static void pick_open(const char *script)
+{
+	for (size_t i = 0; i < sizeof pick_scripts / sizeof *pick_scripts; i++) {
+		if (strcmp(script, pick_scripts[i]))
+			continue;
+		pick.script = pick_scripts[i];
+		pick.x = bar.width - 240;
+		for (int k = 0; k < nseg; k++)
+			if (i == 2 ? segs[k].volume : segs[k].cmd && !strcmp(segs[k].cmd, script))
+				pick.x = segs[k].x0 / scale() - 10;
+		pick_run(NULL);
+		return;
+	}
+}
+
+/* The lines of text as a menu's items. */
+static void pick_parse(char *text, struct level *l)
+{
+	l->n = 0;
+	for (char *line = text, *end; line && *line; line = end) {
+		if ((end = strchr(line, '\n')))
+			*end++ = 0;
+		if (!strcmp(line, "-")) {
+			item_sep(l);
+			continue;
+		}
+		char *word = strchr(line, '\t'), *marks = NULL;
+		if (word) {
+			*word++ = 0;
+			if ((marks = strchr(word, '\t')))
+				*marks++ = 0;
+		}
+		if (!*line)
+			continue;
+		struct item *it = item_add(l, line, ACT_PICK);
+		snprintf(it->arg, sizeof it->arg, "%s", word ? word : "");
+		it->checked = marks && strchr(marks, 'c');
+		it->enabled = it->arg[0] && !(marks && strchr(marks, 'd'));
+	}
+}
+
+static void menu_show(int title, int ax, int ay);
+static void pick_read(void)
+{
+	ssize_t n = read(pick.fd, pick.text + pick.len, sizeof pick.text - 1 - pick.len);
+	if (n > 0 && (pick.len += (size_t)n) < sizeof pick.text - 1)
+		return;
+	if (n < 0 && (errno == EAGAIN || errno == EINTR))
+		return;
+	close(pick.fd);
+	pick.fd = -1;
+	pick.text[pick.len] = 0;
+	if (menu.open || !pick.len) /* nothing to show, or another menu was opened meanwhile */
+		return;
+	pick_parse(pick.text, &menu.level[0]);
+	menu.dbus = false;
+	menu_show(PICK_MENU, pick.x, HEIGHT);
+}
+
 /* Do what a menu line says. Windows may have closed since the menu opened. */
 static void desk_act(int what);
 static void act(const struct item *it)
@@ -2011,12 +2089,13 @@ static void act(const struct item *it)
 	switch (it->act) {
 	case ACT_DBUS: menu_tell(it->id, true); break;
 	case ACT_DESK: desk_act(it->id); break;
-	case ACT_RUN: spawn(it->arg, false); break;
+	case ACT_PICK: pick_run(it->arg); break;
+	case ACT_RUN: spawn(it->arg); break;
 	case ACT_NEW:
 		if (a == dock.apps)
-			spawn(cfg.launcher, false);
+			spawn(cfg.launcher);
 		else if (a ? a->exec[0] : plain_name(it->arg))
-			spawn(a ? a->exec : it->arg, false);
+			spawn(a ? a->exec : it->arg);
 		break;
 	case ACT_PIN:
 	case ACT_UNPIN:
@@ -2442,8 +2521,6 @@ static int run(char *const argv[], bool answer)
 			sigemptyset(&none);
 			sigprocmask(SIG_SETMASK, &none, NULL);
 			setsid();
-			unsetenv("VOLA_POINTER");
-			unsetenv("VOLA_MENU");
 			if (answer)
 				dup2(fd[1], 1);
 			execvp(argv[0], argv);
@@ -3311,13 +3388,13 @@ static void click_bar(uint32_t button)
 		else if (s->volume && button == BTN_LEFT)
 			vol_show(VOL_LONG);
 		else if (s->volume && button == BTN_RIGHT)
-			spawn("sound-menu", true);
+			pick_open("sound-menu");
 		else if (s->clock && button == BTN_LEFT && cal.surface)
 			cal_hide();
 		else if (s->clock && button == BTN_LEFT)
 			cal_show();
 		else if (s->cmd && (button == BTN_LEFT || button == BTN_RIGHT))
-			spawn(s->cmd, true);
+			pick_open(s->cmd);
 		return;
 	}
 }
@@ -4142,6 +4219,15 @@ static void load_config(const char *path)
 
 static void self_test(void)
 {
+	{ /* a script's lines: label, word, marks; a network may be named anything */
+		static struct level l;
+		char text[] = "Wi-Fi\t\td\nHome $(reboot)\tjoin:Home $(reboot)\tc\n-\n-\nScan Again\tscan\n\nno word\n";
+		pick_parse(text, &l);
+		assert(l.n == 5 && !l.items[0].enabled && l.items[1].checked && l.items[1].enabled);
+		assert(!strcmp(l.items[1].arg, "join:Home $(reboot)") && l.items[1].act == ACT_PICK);
+		assert(l.items[2].separator && !strcmp(l.items[3].arg, "scan") && !l.items[3].checked);
+		assert(!l.items[4].enabled);
+	}
 	/* the desktop: the first file at the top right under the bar, the next under it, then a column to the left */
 	int cx = 0, cy = 0, cols = 0, rows = 0;
 	desk_grid(1280, 800, 70, &cols, &rows);
@@ -4259,6 +4345,32 @@ static void self_test(void)
 	puts("vola-bar: self-test passed");
 }
 
+/* The other programs of Vola talk to the bar through a socket in the session's own
+ * directory: "vola-bar --show WORD" sends one word, the bar that runs shows that. Words:
+ * the names in pick_scripts[]. Returns the bar's end of it; -1 when another bar runs. */
+static int door(const char *dir, const char *word)
+{
+	struct sockaddr_un at = {.sun_family = AF_UNIX};
+	if (!dir || (size_t)snprintf(at.sun_path, sizeof at.sun_path, "%s/vola-bar", dir) >= sizeof at.sun_path)
+		return -2;
+	int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return -2;
+	bool there = connect(fd, (struct sockaddr *)&at, sizeof at) == 0;
+	if (word || there) { /* send the word; or say that a bar is there already */
+		if (word && (!there || send(fd, word, strlen(word), 0) < 0))
+			fprintf(stderr, "vola-bar: no bar is running\n");
+		close(fd);
+		return -1;
+	}
+	unlink(at.sun_path); /* left by a bar that is gone */
+	if (bind(fd, (struct sockaddr *)&at, sizeof at) < 0) {
+		close(fd);
+		return -2;
+	}
+	return fd;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "--test")) {
@@ -4267,6 +4379,13 @@ int main(int argc, char **argv)
 	}
 	char path[512];
 	const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME"), *run = getenv("XDG_RUNTIME_DIR");
+	if (argc > 1 && !strcmp(argv[1], "--show")) {
+		door(run, argc > 2 ? argv[2] : "");
+		return 0;
+	}
+	int door_fd = door(run, NULL);
+	if (door_fd == -1)
+		return 0; /* one bar for a session */
 	if (argc > 1)
 		snprintf(path, sizeof path, "%s", argv[1]);
 	else if (xdg && xdg[0])
@@ -4332,6 +4451,7 @@ int main(int argc, char **argv)
 		{wl_display_get_fd(display), POLLIN, 0}, {timer_fd, POLLIN, 0},
 		{signal_fd, POLLIN, 0}, {link_fd, POLLIN, 0}, {menu_watch, POLLIN, 0}, {bus_fd, POLLIN, 0},
 		{-1, POLLIN, 0}, {-1, POLLIN, 0}, /* the desktop's files, a drop: only while one is read */
+		{-1, POLLIN, 0}, {door_fd, POLLIN, 0}, /* a status item's list while it is read; words from other programs */
 	};
 	for (;;) {
 		while (wl_display_prepare_read(display) != 0)
@@ -4362,7 +4482,8 @@ int main(int argc, char **argv)
 			wait = wait < 0 || wait > 500 ? 500 : wait;
 		fds[6].fd = desk.list_fd;
 		fds[7].fd = dnd.fd;
-		if (poll(fds, 8, wait) < 0 && errno != EINTR)
+		fds[8].fd = pick.fd;
+		if (poll(fds, 10, wait) < 0 && errno != EINTR)
 			break;
 		int phase = starting ? (int)(now_ms() / 300 % 2) : -1;
 		if (phase != blink) { /* the dot goes on or off, or the last one stopped */
@@ -4428,6 +4549,13 @@ int main(int argc, char **argv)
 			desk_read();
 		if (dnd.fd >= 0 && (fds[7].revents || now_ms() > dnd.until))
 			drop_read();
+		if (fds[8].revents && pick.fd >= 0)
+			pick_read();
+		if (fds[9].revents & POLLIN) {
+			ssize_t n = recv(door_fd, scratch, 63, 0);
+			scratch[n > 0 ? n : 0] = 0;
+			pick_open(scratch);
+		}
 		if (fds[5].revents && bus && !bus_read())
 			fds[5].fd = -1; /* the session bus is gone: poll skips it */
 	}

@@ -902,10 +902,10 @@ static void add_extras(GtkWidget *page, const char *name)
 			g_signal_connect(sw, "state-set", G_CALLBACK(mute_changed), NULL);
 			row(page, "Mute", sw);
 		}
-		add_button(page, "Output, input and microphone", "Devices…", "sound-menu");
+		add_button(page, "Output, input and microphone", "Devices…", "vola-bar --show sound-menu");
 	} else if (!strcmp(name, "Network")) {
-		add_button(page, "Wi-Fi networks", "Wi-Fi…", "wifi-menu");
-		add_button(page, "Bluetooth devices", "Bluetooth…", "bt-menu");
+		add_button(page, "Wi-Fi networks", "Wi-Fi…", "vola-bar --show wifi-menu");
+		add_button(page, "Bluetooth devices", "Bluetooth…", "vola-bar --show bt-menu");
 	} else if (!strcmp(name, "About")) {
 		add_about(page, "Desktop", output_of("echo \"Vola $(cat /etc/vola-release 2>/dev/null)\""));
 		add_about(page, "System", output_of(". /etc/os-release && echo \"$PRETTY_NAME\""));

@@ -180,13 +180,14 @@ Video
  │      70. Camera
 EOS
 EOF
-printf '#!/bin/sh\ncat >"%s/menu"\nexit 1\n' "$t" >"$t/stub/fuzzel"
-chmod +x "$t/stub/wpctl" "$t/stub/fuzzel"
-PATH="$t/stub:$PATH" sh bin/sound-menu
-[ "$(cat "$t/menu")" = "Output: Built-in Audio Analog Stereo  ●	54
-Output: HDMI 1	61
-Input: Built-in Audio Analog Stereo  ●	55
-Mute microphone	mic" ] || fail "sound-menu rows"
+chmod +x "$t/stub/wpctl"
+[ "$(PATH="$t/stub:$PATH" sh bin/sound-menu)" = "Output		d
+Built-in Audio Analog Stereo	54	c
+HDMI 1	61
+Input		d
+Built-in Audio Analog Stereo	55	c
+-
+Mute Microphone	mic" ] || fail "sound-menu rows"
 
 # vola-update: the newest release is the one with the highest number, not the last in the
 # alphabet; a setting turns the look at login off before it waits or asks anyone.

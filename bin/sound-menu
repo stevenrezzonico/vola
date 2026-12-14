@@ -1,10 +1,23 @@
 #!/bin/sh
-# Sound menu: fuzzel in front of wpctl. Runs only while it is open.
-# Started by a right click on the bar's volume, or from Settings.
-# Rows: the outputs and inputs to choose from (the one in use is marked), microphone mute.
+# Sound menu: what wpctl knows, as the lines of a menu that the bar draws (src/vola-bar.c,
+# "the lists of the status items"). Runs only while the bar asks.
+#   sound-menu         print the lines: label, tab, word, tab, marks (c ticked, d grey)
+#   sound-menu WORD    do what the chosen line says: "mic", or the number of a device
+# Opened by a right click on the bar's volume, or by: vola-bar --show sound-menu
+# Lines: the outputs and inputs to choose from (the one in use is ticked), microphone mute.
 tab=$(printf '\t')
 
-# "Output: name<TAB>ID" and "Input: name<TAB>ID" from the Audio part of "wpctl status".
+if [ $# -gt 0 ]; then
+	case $1 in
+	mic) wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle ;;
+	*[!0-9]*) exit 1 ;;
+	*) wpctl set-default "$1" ;;
+	esac
+	pkill -USR2 -x vola-bar # the bar shows the new output's volume
+	exit 0
+fi
+
+# "name<TAB>ID" under "Output" and "Input", from the Audio part of "wpctl status".
 # Its lines look like " │  *   54. Built-in Audio Analog Stereo   [vol: 0.40]".
 devices=$(wpctl status 2>/dev/null | awk -v tab="$tab" '
 	/^Audio/ { audio = 1; next }
@@ -14,21 +27,14 @@ devices=$(wpctl status 2>/dev/null | awk -v tab="$tab" '
 	/Sources:/ { kind = "Input"; next }
 	/Devices:|Filters:|Streams:/ { kind = ""; next }
 	kind != "" && /[0-9]+\. / {
-		mark = index($0, "*") ? "  ●" : ""
+		if (kind != last) print kind tab tab "d"
+		last = kind
+		mark = index($0, "*") ? tab "c" : ""
 		sub(/^[^0-9]*/, "")
 		id = $0; sub(/\..*/, "", id)
 		sub(/^[0-9]+\. */, ""); sub(/ *\[vol:.*/, ""); sub(/ +$/, "")
-		print kind ": " $0 mark tab id
+		print $0 tab id mark
 	}')
 [ -n "$devices" ] || { notify-send "Sound" "No sound device found."; exit 1; }
-if wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | grep -q MUTED; then mic="Unmute microphone"; else mic="Mute microphone"; fi
-
-items=$(printf '%s\n%s\tmic\n' "$devices" "$mic")
-action=$(printf '%s\n' "$items" | fuzzel --dmenu ${VOLA_MENU:-} --with-nth=1 --accept-nth=2 --prompt "Sound  " \
-	--lines "$(printf '%s\n' "$items" | wc -l)") || exit 0
-case $action in
-'') exit 0 ;;
-mic) wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle ;;
-*) wpctl set-default "$action" ;;
-esac
-pkill -USR2 -x vola-bar # the bar shows the new output's volume
+if wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | grep -q MUTED; then mic="Unmute Microphone"; else mic="Mute Microphone"; fi
+printf '%s\n-\n%s\tmic\n' "$devices" "$mic"
