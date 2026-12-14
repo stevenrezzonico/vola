@@ -206,7 +206,7 @@ in `~/.config/vola`:
 | Text on accent colour | automatic (dark on a bright colour), white, black |
 | Background | colours (four of them running into each other, light or dark with the mode), plain colour, one of Vola's five pictures (Peaks, Dunes, Night, Glow, Ember), a PNG or JPEG from `~/Pictures`, or one from anywhere through "Choose a file…" (scaled to cover the screen) |
 | Window shadows | on or off |
-| Font, Text size | Inter or Nimbus Sans (like Helvetica); small, normal, large |
+| Font, Text size | Inter or Nimbus Sans; small, normal, large |
 | Dock size | small, medium, large (icons of 40, 48, 64 pixels) |
 | Dock | always in sight; hidden until the pointer is at the bottom edge of the screen, anywhere along it; or hidden only while a window is maximized, so an empty desktop shows it. In the two hiding ways windows use the whole height. The first two are also in the menu of the dock's first icon |
 | 12-hour clock, Date, Date separator | on or off; none, `Thu 31 Dec`, `Thu Dec 31`, `31/12/2026`, `12/31/2026`, `2026-12-31`; for the dates made of numbers a slash, dot, dash or space |

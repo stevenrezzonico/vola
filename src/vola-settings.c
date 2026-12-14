@@ -30,7 +30,7 @@ struct opt {
 };
 
 static const char ACCENTS[] = "Blue\tblue\nPurple\tpurple\nPink\tpink\nOrange\torange\nGreen\tgreen\nGraphite\tgraphite";
-static const char FONTS[] = "Inter\tinter\nNimbus Sans (like Helvetica)\tnimbus";
+static const char FONTS[] = "Inter\tinter\nNimbus Sans\tnimbus";
 static const char SIZES[] = "Small\tsmall\nNormal\tnormal\nLarge\tlarge";
 static const char DOCKS[] = "Small\t40\nMedium\t48\nLarge\t64";
 static const char HIDES[] = "Always in sight\toff\nHidden until the pointer is at the bottom\ton\nHidden while a window is maximized\tsmart";
