@@ -930,7 +930,6 @@ static void view_commit(struct wl_listener *listener, void *data)
 	if (!v->mapped)
 		return;
 	struct wlr_box *geo = &v->toplevel->base->geometry;
-	bool resized = geo->width != v->w || geo->height != v->h;
 	v->w = geo->width, v->h = geo->height;
 	if (v == grabbed && cursor_mode == RESIZE) {
 		/* Pulled by its left or top edge: the opposite edge stays where it was. */
@@ -938,7 +937,7 @@ static void view_commit(struct wl_listener *listener, void *data)
 		int y = grab_edges & WLR_EDGE_TOP ? grab_box.y + grab_box.height - v->h : grab_box.y;
 		view_move(v, x, y);
 	}
-	view_decorate(v, resized);
+	view_decorate(v, false); /* it draws the title again when the width changed; the height is not in it */
 }
 
 static void view_destroy(struct wl_listener *listener, void *data)
@@ -1000,7 +999,9 @@ static void view_set_title(struct wl_listener *listener, void *data)
 {
 	struct view *v = wl_container_of(listener, v, set_title);
 	wlr_foreign_toplevel_handle_v1_set_title(v->handle, v->toplevel->title ? v->toplevel->title : "");
-	if (v->mapped)
+	if (v->mapped && v->minimized)
+		v->title_w = -1; /* out of sight: drawn when it comes back */
+	else if (v->mapped)
 		view_decorate(v, true);
 }
 

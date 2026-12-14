@@ -28,6 +28,9 @@ backup=$HOME/.vola-backup/${VOLA_BACKUP:-$(date +%Y%m%d-%H%M%S)}
 	mkdir -p "$HOME/$(dirname "$f")"
 	cp "$tmp/$f" "$HOME/$f"
 	echo "installed ~/$f"
+	# The dock's icons are kept as pictures (src/vola-apps.c, --dock): they were drawn for
+	# the other icon theme, or from an icon of Vola's own that is new now.
+	case $f in .local/share/icons/* | .config/gtk-3.0/settings.ini) rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/vola/dock" ;; esac
 done
 mkdir -p "$HOME/Pictures" # the screenshot key bindings save here
 # theme-toggle runs this script again and needs to know where it is.

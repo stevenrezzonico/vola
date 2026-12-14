@@ -161,8 +161,11 @@ in the bar.
 | The Trash, the last icon after a line | Opens the Trash in Files; its picture shows whether something is in it. Right click: Open, Empty Trash |
 
 Files is `vola-files`, a file manager of this repository laid out like the Finder: back and forward, the
-folder's name and a search field at the top, Favourites and Locations at the left (USB sticks appear there
-with an eject button), the folder's icons in the middle. Its menus, File, Edit, View and Go, are in the menu
+two views and a search field at the top, Favourites and Locations at the left (USB sticks appear there
+with an eject button), the folder in the middle, and at the bottom the path to it, each part a button.
+The folder shows as icons (Ctrl+1) or as a list (Ctrl+2) with name, date, size and kind; a click on a
+column's header sorts by it, a second click turns the order. The view is kept for the next window
+(`~/.config/vola/filesview`). The window's title is the folder's name. Its menus, File, Edit, View and Go, are in the menu
 bar. It copies and moves in the background, asks before it replaces a file, and deletes by moving to the
 Trash (`~/.local/share/Trash`; Empty Trash is in the File menu). It runs only while a window is open.
 

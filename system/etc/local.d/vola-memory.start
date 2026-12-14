@@ -1,0 +1,7 @@
+#!/bin/sh
+# Installed by Vola (install.sh); the "local" service runs it at each start.
+# Huge pages only for programs that ask for them. With "always", the kernel's default here,
+# it keeps whole libraries in memory once a program touched a part of them: the compositor
+# held 140 MB of Mesa's LLVM on a 2 GB laptop, and idle memory was 26 MB higher in the VM.
+f=/sys/kernel/mm/transparent_hugepage/enabled
+[ ! -w "$f" ] || echo madvise >"$f"

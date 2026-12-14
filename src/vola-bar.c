@@ -1075,7 +1075,7 @@ static void draw_dock(void)
 			rounded(b, x + 2 * s, y + 2 * s, icon - 4 * s, icon - 4 * s, 10 * s, &cfg.border);
 			draw_text(b->pix, font_bold, x + (icon - text_width(font_bold, letter)) / 2, y, icon, letter, &cfg.text);
 		}
-		if (window_of(a->id) || (a->started && (now_ms() - a->started) / 300 % 2 == 0)) /* running, or starting: it blinks */
+		if (window_of(a->id) || (a->started && now_ms() / 300 % 2 == 0)) /* running, or starting: it blinks */
 			rounded(b, x + icon / 2 - 2 * s, y + icon + 2 * s, 4 * s, 4 * s, 2 * s, &cfg.text);
 	}
 	if (dock.sep_x >= 0)
@@ -2131,18 +2131,27 @@ static void vol_show(int ms)
 static int vol_x0(void) { return VOL_ICON + VOL_KNOB / 2; }
 static int vol_x1(void) { return VOL_W - VOL_END - VOL_KNOB / 2; }
 
-/* The pointer, held down, is at x: the volume follows. One wpctl run for each new percent. */
+/* The pointer, held down, is at x: the volume follows. The slider moves at once; wpctl runs
+ * once per turn of the main loop (vol_apply), however many motions came in it. */
+static int vol_want = -1;
 static void vol_drag(int x)
 {
 	int pct = (x - vol_x0()) * 100 / (vol_x1() - vol_x0());
 	pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
 	if (pct == volume)
 		return;
-	char cmd[80];
-	snprintf(cmd, sizeof cmd, "wpctl set-volume @DEFAULT_AUDIO_SINK@ %d%% >/dev/null 2>&1", pct);
-	if (system(cmd) == 0)
-		volume = pct;
+	volume = vol_want = pct;
 	dirty = vol.dirty = true;
+}
+static void vol_apply(void)
+{
+	if (vol_want < 0)
+		return;
+	char cmd[80];
+	snprintf(cmd, sizeof cmd, "wpctl set-volume @DEFAULT_AUDIO_SINK@ %d%% >/dev/null 2>&1", vol_want);
+	vol_want = -1;
+	if (system(cmd) != 0)
+		update_volume(); /* it did not take: show what is */
 }
 
 /* Called on every turn of the main loop: the panel goes when its time is over. */
@@ -2377,15 +2386,18 @@ static const struct wl_seat_listener seat_listener = {seat_capabilities, seat_na
 
 /* --- windows --------------------------------------------------------------- */
 
+static bool windows_dirty; /* since the last "done": something the bar or the dock shows */
 static void toplevel_title(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, const char *title)
 {
 	struct toplevel *t = data;
 	snprintf(t->title, sizeof t->title, "%s", title);
+	windows_dirty |= !t->app[0]; /* shown only for a window without an application id */
 }
 static void toplevel_app_id(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, const char *app)
 {
 	struct toplevel *t = data;
 	snprintf(t->app, sizeof t->app, "%s", app);
+	windows_dirty = true;
 	/* A message window (src/vola-dialog.c) is no application: no icon in the dock, no name
 	 * in the bar. It leaves the list here; toplevel_closed() frees it. */
 	for (struct toplevel **p = &toplevels; !strcmp(app, "vola-dialog") && *p; p = &(*p)->next) {
@@ -2400,6 +2412,7 @@ static void toplevel_state(void *data, struct zwlr_foreign_toplevel_handle_v1 *h
 {
 	struct toplevel *t = data;
 	uint32_t *s;
+	windows_dirty = true;
 	t->active = t->minimized = t->maximized = false;
 	wl_array_for_each(s, states) {
 		if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED)
@@ -2422,6 +2435,9 @@ static void windows_changed(void)
 }
 static void toplevel_done(void *data, struct zwlr_foreign_toplevel_handle_v1 *h)
 {
+	if (!windows_dirty)
+		return; /* a new title only: terminals and browsers send many */
+	windows_dirty = false;
 	windows_changed();
 }
 static void toplevel_closed(void *data, struct zwlr_foreign_toplevel_handle_v1 *h)
@@ -3075,14 +3091,20 @@ int main(int argc, char **argv)
 	int bus_fd = bus_open();
 	snprintf(menu_file, sizeof menu_file, "%s/vola-menu", run ? run : "");
 	menu_watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-	if (menu_watch >= 0 && inotify_add_watch(menu_watch, menu_file, IN_CLOSE_WRITE) < 0) {
+	int menu_wd = -1;
+	if (menu_watch >= 0 && (menu_wd = inotify_add_watch(menu_watch, menu_file, IN_CLOSE_WRITE)) < 0) {
 		close(menu_watch);
 		menu_watch = -1;
 	}
 	menu_address();
 	trash_look();
 	update_network();
-	tick();
+	update_volume();
+	update_battery();
+	if (!ssid[0])
+		bt_connected = any_file("/sys/class/bluetooth/hci*:*", NULL);
+	dirty = true;
+	arm_timer();
 
 	struct pollfd fds[] = {
 		{wl_display_get_fd(display), POLLIN, 0}, {timer_fd, POLLIN, 0},
@@ -3097,10 +3119,23 @@ int main(int argc, char **argv)
 		draw_vol();
 		if (wl_display_flush(display) < 0 && errno != EAGAIN)
 			break;
+		/* Wake only for what moves: the sliding dock, the blinking dot of an application
+		 * that starts (every 300 ms), the end of the volume panel's time. */
+		static int blink = -1;
 		bool starting = dock_starting();
-		if (poll(fds, 6, dock_sliding() ? 12 : vol.surface || starting ? 100 : -1) < 0 && errno != EINTR)
+		int64_t now = now_ms();
+		int wait = dock_sliding() ? 12 : starting ? (int)(300 - now % 300) : -1;
+		if (vol.surface && !vol.drag && pointer_surface != vol.surface && wait != 12) {
+			int left = vol.until > now ? (int)(vol.until - now) + 1 : 1;
+			wait = wait < 0 || left < wait ? left : wait;
+		}
+		if (poll(fds, 6, wait) < 0 && errno != EINTR)
 			break;
-		dock.dirty |= starting; /* the blinking dot */
+		int phase = starting ? (int)(now_ms() / 300 % 2) : -1;
+		if (phase != blink) { /* the dot goes on or off, or the last one stopped */
+			blink = phase;
+			dock.dirty = true;
+		}
 		dock_slide();
 		vol_tick();
 		if (fds[0].revents & POLLIN) {
@@ -3113,6 +3148,7 @@ int main(int argc, char **argv)
 		}
 		if (wl_display_dispatch_pending(display) < 0)
 			break;
+		vol_apply();
 		char scratch[4096];
 		if (fds[1].revents & POLLIN) {
 			if (read(timer_fd, scratch, 8) < 0 && errno != ECANCELED && errno != EAGAIN)
@@ -3137,10 +3173,18 @@ int main(int argc, char **argv)
 			update_network();
 		}
 		if (fds[4].revents & POLLIN) {
-			while (read(menu_watch, scratch, sizeof scratch) > 0)
-				;
-			menu_address();
-			trash_look();
+			bool menu_changed = false, trash_changed = false;
+			for (ssize_t n; (n = read(menu_watch, scratch, sizeof scratch)) > 0;)
+				for (char *e = scratch; e < scratch + n; e += sizeof(struct inotify_event) + ((struct inotify_event *)e)->len) {
+					if (((struct inotify_event *)e)->wd == menu_wd)
+						menu_changed = true;
+					else
+						trash_changed = true;
+				}
+			if (menu_changed)
+				menu_address();
+			if (trash_changed)
+				trash_look();
 		}
 		if (fds[5].revents && bus && !bus_read())
 			fds[5].fd = -1; /* the session bus is gone: poll skips it */

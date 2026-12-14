@@ -11,30 +11,40 @@ list=
 [ $# -gt 0 ] || set -- "${XDG_DATA_HOME:-$HOME/.local/share}/applications" /usr/share/applications
 
 entries() {
-	seen=" "
+	seen=" " dirs=$#
 	for dir; do
 		for f in "$dir"/*.desktop; do
 			[ -f "$f" ] || continue
 			# A file in an earlier directory replaces the same name in a later one.
 			case $seen in *" ${f##*/} "*) continue ;; esac
 			seen="$seen${f##*/} "
-			awk '
-			/^\[/ { main = ($0 == "[Desktop Entry]"); next }
-			!main { next }
-			/^Name=/ && name == "" { name = substr($0, 6) }
-			/^Exec=/ && cmd == "" { cmd = substr($0, 6) }
-			/^Icon=/ && icon == "" { icon = substr($0, 6) }
-			/^(NoDisplay|Hidden)=true/ { skip = 1 }
-			/^Type=/ && $0 != "Type=Application" { skip = 1 }
-			/^Terminal=true/ { term = 1 }
-			END {
-				if (skip || name == "" || cmd == "") exit
-				gsub(/ *%[a-zA-Z]/, "", cmd) # field codes such as %U
-				if (term) cmd = "foot " cmd
-				print name "\t" cmd "\t" icon
-			}' "$f"
+			set -- "$@" "$f"
 		done
-	done | sort -f
+	done
+	shift "$dirs"
+	[ $# -gt 0 ] || return 0
+	# One awk for all the files, not one each: the grid waits for this list.
+	awk '
+	function entry() {
+		if (any && !skip && name != "" && cmd != "") {
+			gsub(/ *%[a-zA-Z]/, "", cmd) # field codes such as %U
+			if (term) cmd = "foot " cmd
+			print name "\t" cmd "\t" icon
+		}
+		name = cmd = icon = ""
+		skip = term = main = 0
+		any = 1
+	}
+	FNR == 1 { entry() }
+	/^\[/ { main = ($0 == "[Desktop Entry]"); next }
+	!main { next }
+	/^Name=/ && name == "" { name = substr($0, 6) }
+	/^Exec=/ && cmd == "" { cmd = substr($0, 6) }
+	/^Icon=/ && icon == "" { icon = substr($0, 6) }
+	/^(NoDisplay|Hidden)=true/ { skip = 1 }
+	/^Type=/ && $0 != "Type=Application" { skip = 1 }
+	/^Terminal=true/ { term = 1 }
+	END { entry() }' "$@" | sort -f
 }
 
 if [ -n "$list" ]; then

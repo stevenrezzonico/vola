@@ -117,7 +117,7 @@ put() {
 
 (cd "$here/system" && find . -type f) | while read -r f; do
 	f=${f#./}
-	case $f in etc/zzz.d/*) mode=755 ;; *) mode=644 ;; esac
+	case $f in etc/zzz.d/* | etc/local.d/*) mode=755 ;; *) mode=644 ;; esac
 	put "$here/system/$f" "/$f" "$mode"
 done
 put "$here/bin/usb-mount" /usr/local/sbin/usb-mount 755
@@ -256,6 +256,9 @@ if ! cmp -s "$tmp" /etc/inittab; then
 	run kill -HUP 1 # init reads inittab again
 fi
 
+# Now too, not only from the next start; programs started after this get it.
+run sh /etc/local.d/vola-memory.start
+
 # --- groups -----------------------------------------------------------------
 say "groups"
 for g in $user_groups; do
@@ -264,7 +267,7 @@ done
 
 # --- services ---------------------------------------------------------------
 say "services"
-for s in dbus seatd iwd bluetooth tlp acpid ntpd zram-init; do
+for s in dbus seatd iwd bluetooth tlp acpid ntpd zram-init local; do
 	rc-update show default | awk '{print $1}' | grep -qx "$s" || run rc-update add "$s" default
 done
 

@@ -91,7 +91,7 @@ fi
 cat <<EOF
 
 Left as they are, because they may have been there before Vola:
-  services   rc-update del <name> default   for: seatd iwd bluetooth tlp zram-init (and dbus, acpid, ntpd)
+  services   rc-update del <name> default   for: seatd iwd bluetooth tlp zram-init (and dbus, acpid, ntpd, local)
   packages   apk del <name>                 the lists are in $here/packages
              $(list "$here"/packages/desktop.list | tr '\n' ' ')
   udev       setup-devd mdev                if the system used mdev before
