@@ -3100,8 +3100,10 @@ static void load_config(const char *path)
 	if (read_line(beside, zone, sizeof zone) && zone[0] && zone[0] != '/' && !strstr(zone, "..") &&
 			strspn(zone, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+-/") == strlen(zone)) {
 		setenv("TZ", zone, 1);
-		tzset();
+	} else {
+		unsetenv("TZ"); /* "As the system", chosen after a login that had a zone */
 	}
+	tzset();
 	if (!cfg.launcher[0])
 		strcpy(cfg.launcher, "vola-apps");
 	cfg.dock_icon = atoi(cfg.dock_size);
