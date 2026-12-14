@@ -49,6 +49,22 @@ pink) _accent FF375F FF2D55 ;;
 orange) _accent FF9F0A FF9500 1C1C1E ;;
 green) _accent 30D158 34C759 1C1C1E ;;
 graphite) _accent 8E8E93 6E6E73 ;;
+*[!0-9A-Fa-f]* | '') ;;
+??????)
+	# A colour of the owner's own, as six hex digits: the same in both modes. Dark text on a bright one.
+	accent=$(cat "$_conf/accent" | tr a-f A-F)
+	_g=${accent#??}
+	if [ $(((0x${accent%????} * 299 + 0x${_g%??} * 587 + 0x${accent#????} * 114) / 1000)) -gt 150 ]; then
+		on_accent=1C1C1E
+	else
+		on_accent=FFFFFF
+	fi
+	;;
+esac
+# "Text on accent colour": white or black, whatever the colour.
+case $(cat "$_conf/accenttext" 2>/dev/null) in
+white) on_accent=FFFFFF ;;
+black) on_accent=1C1C1E ;;
 esac
 
 font_ui=Inter

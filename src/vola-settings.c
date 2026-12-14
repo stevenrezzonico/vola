@@ -49,6 +49,7 @@ static const char LAYOUTS[] = "As installed\tdefault\nEnglish (US)\tus\nEnglish 
 static const struct opt opts[] = {
 	{"Appearance", "Dark mode", "mode", "dark", FLAG, false, NULL, THEME},
 	{"Appearance", "Accent colour", "accent", "blue", CHOICE, false, ACCENTS, THEME},
+	{"Appearance", "Text on accent colour", "accenttext", "auto", CHOICE, false, "Automatic\tauto\nWhite\twhite\nBlack\tblack", THEME},
 	{"Appearance", "Background", "wallpaper", "none", CHOICE, false, NULL, THEME}, /* pictures in ~/Pictures */
 	{"Appearance", "Window shadows", "shadows", "no", FLAG, true, NULL, THEME},
 	{"Appearance", "Font", "font", "inter", CHOICE, false, FONTS, THEME},
@@ -218,6 +219,13 @@ static GtkWidget *row(GtkWidget *page, const char *label, GtkWidget *control)
 }
 
 #define CHOOSE "\tchoose" /* the id of "Choose a file…" in a list of pictures: no value has a tab */
+#define PICK "\tpick" /* the id of "Custom…" in the list of accent colours */
+
+/* "RRGGBB" for a colour, the form theme/palette.sh takes as an accent colour. Free the result. */
+static char *colour_hex(const GdkRGBA *c)
+{
+	return g_strdup_printf("%02X%02X%02X", (int)(c->red * 255 + 0.5), (int)(c->green * 255 + 0.5), (int)(c->blue * 255 + 0.5));
+}
 
 static void choice_changed(GtkComboBox *combo, gpointer data)
 {
@@ -257,6 +265,35 @@ static void choice_changed(GtkComboBox *combo, gpointer data)
 			gtk_combo_box_set_active_id(combo, now);
 		}
 		g_free(path);
+	} else if (!strcmp(id, PICK)) {
+		/* A colour of the owner's own: it joins the list and is chosen, which calls this again. */
+		GtkWidget *chooser = gtk_color_chooser_dialog_new("Accent colour", GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(combo))));
+		GdkRGBA colour;
+		/* It starts on the accent colour in use: the line "accent RRGGBB" of the rendered bar.conf. */
+		char *conf = conf_path("bar.conf"), *text = NULL, *hex = NULL;
+		const char *line = g_file_get_contents(conf, &text, NULL, NULL) ? strstr(text, "\naccent ") : NULL;
+		char *was = line ? g_strdup_printf("#%.6s", line + 8) : g_strconcat("#", now, NULL);
+		g_free(text);
+		g_free(conf);
+		gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(chooser), FALSE);
+		g_object_set(chooser, "show-editor", TRUE, NULL); /* the colour field with its hex entry, not GTK's 45 squares */
+		if (gdk_rgba_parse(&colour, was))
+			gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(chooser), &colour);
+		if (gtk_dialog_run(GTK_DIALOG(chooser)) == GTK_RESPONSE_OK) {
+			gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(chooser), &colour);
+			hex = colour_hex(&colour);
+		}
+		gtk_widget_destroy(chooser);
+		if (hex && !gtk_combo_box_set_active_id(combo, hex)) {
+			char *label = g_strconcat("#", hex, NULL);
+			gtk_combo_box_text_insert(GTK_COMBO_BOX_TEXT(combo), gtk_tree_model_iter_n_children(gtk_combo_box_get_model(combo), NULL) - 1, hex, label);
+			gtk_combo_box_set_active_id(combo, hex);
+			g_free(label);
+		} else if (!hex) {
+			gtk_combo_box_set_active_id(combo, now);
+		}
+		g_free(was);
+		g_free(hex);
 	} else if (strcmp(id, now)) {
 		set_value(o->file, id, o->def);
 		apply(o);
@@ -345,12 +382,14 @@ static void add_option(GtkWidget *page, const struct opt *o)
 		listed |= !strcmp(tab + 1, now);
 	}
 	if (!listed) { /* a value set by hand, or a picture from outside ~/Pictures: its name */
-		char *base = pictures ? g_path_get_basename(now) : g_strdup(now);
+		char *base = pictures ? g_path_get_basename(now) : g_strconcat(strcmp(o->file, "accent") ? "" : "#", now, NULL);
 		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), now, base);
 		g_free(base);
 	}
 	if (pictures)
 		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), CHOOSE, "Choose a file…");
+	if (!strcmp(o->file, "accent"))
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), PICK, "Custom…");
 	gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), now);
 	gtk_widget_set_size_request(combo, 240, -1);
 	g_signal_connect(combo, "changed", G_CALLBACK(choice_changed), (gpointer)o);

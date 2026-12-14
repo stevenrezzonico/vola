@@ -201,7 +201,8 @@ in `~/.config/vola`:
 | Setting | Choices |
 |---|---|
 | Dark mode | on, off |
-| Accent colour | blue, purple, pink, orange, green, graphite |
+| Accent colour | blue, purple, pink, orange, green, graphite, or "Custom…": any colour, from a colour window |
+| Text on accent colour | automatic (dark on a bright colour), white, black |
 | Background | colours (four of them running into each other, light or dark with the mode), plain colour, one of Vola's five pictures (Peaks, Dunes, Night, Glow, Ember), a PNG or JPEG from `~/Pictures`, or one from anywhere through "Choose a file…" (scaled to cover the screen) |
 | Window shadows | on or off |
 | Font, Text size | Inter or Nimbus Sans (like Helvetica); small, normal, large |
