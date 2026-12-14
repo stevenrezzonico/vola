@@ -8,11 +8,13 @@
  * them (the appmenu protocol).
  *
  * usage: vola-files [FOLDER]    vola-files --test
- *        vola-files --desktop icons PIXELS FOLDER | open FILE... | rename FILE | trash FILE... | drop FOLDER FILE... | folder FOLDER
+ *        vola-files --desktop icons PIXELS FOLDER | open FILE... | rename FILE | trash FILE... | folder FOLDER |
+ *                             drop FOLDER FILE... | paste FOLDER | look FILE | info FILE | compress FILE...
  *        vola-files --unpack ARCHIVE
  *
  * --desktop is for the bar, which shows ~/Desktop on the background and has no code that
- * deletes, renames or overwrites: each verb does its work without the window, and leaves.
+ * deletes, renames or overwrites: each verb does what the same line of this window's menus
+ * does, without the window, and leaves.
  * "icons" prints a line "d or f, tab, name, tab, picture" for each file of the folder, the
  * pictures (square PNG files) in ~/.cache/vola/desktop.
  *
@@ -565,8 +567,11 @@ static void go(GFile *to, gboolean remember)
 }
 
 /* The files chosen in the window; free with g_list_free_full(, g_object_unref). */
+static GList *given; /* --desktop: the files of the command line stand for the chosen rows */
 static GList *chosen(void)
 {
+	if (given)
+		return g_list_copy_deep(given, (GCopyFunc)g_object_ref, NULL);
 	GList *files = NULL, *sel = selected();
 	for (GList *l = sel; l; l = l->next) {
 		GtkTreeIter it;
@@ -2249,7 +2254,8 @@ int main(int argc, char **argv)
 	gtk_init(&argc, &argv);
 	icons = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	kept = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, kept_free);
-	if (argc > 2 && !strcmp(argv[1], "--desktop") && strcmp(argv[2], "drop"))
+	static const char *const plain[] = {"icons", "open", "rename", "trash", "folder", NULL};
+	if (argc > 2 && !strcmp(argv[1], "--desktop") && g_strv_contains(plain, argv[2]))
 		return desktop_verb(argc, argv);
 	build();
 	if (argc > 1 && !strcmp(argv[1], "--empty-trash")) { /* from the dock's menu: ask, empty, leave */
@@ -2257,12 +2263,16 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc > 3 && !strcmp(argv[1], "--desktop")) {
-		/* Files dropped on the desktop, or on a folder there: moved on one disk, copied from
+		/* The verbs that need this window's code, with the window out of sight. drop: files
+		 * let go on the desktop, or on a folder there, are moved on one disk and copied from
 		 * another, as a drop on the window; what is there already is asked about. */
+		const char *verb = argv[2];
+		gboolean into = !strcmp(verb, "drop") || !strcmp(verb, "paste"); /* the first name is the folder */
 		struct drop d = {NULL, TRUE};
-		dir = g_file_new_for_commandline_arg(argv[3]);
-		char *here = disk_of(dir);
-		for (int i = 4; i < argc && here; i++) {
+		GFile *first = g_file_new_for_commandline_arg(argv[3]);
+		dir = into ? first : g_file_get_parent(first);
+		char *here = dir ? disk_of(dir) : NULL;
+		for (int i = into ? 4 : 3; i < argc && here; i++) {
 			GFile *f = g_file_new_for_commandline_arg(argv[i]);
 			char *there = disk_of(f);
 			if (there)
@@ -2272,10 +2282,39 @@ int main(int argc, char **argv)
 			g_object_unref(f);
 		}
 		g_free(here);
-		if (d.files && is_dir(dir))
+		given = into ? NULL : d.files;
+		if (!strcmp(verb, "drop") && d.files && is_dir(dir)) {
 			transfer(d.files, d.move);
-		while (busy)
-			gtk_main_iteration();
+		} else if (!strcmp(verb, "paste") && is_dir(dir)) {
+			/* Wayland shows the clipboard to the window that has the keyboard, and this run has
+			 * none: wl-paste reads it. After a cut it is emptied, as clip_received() does. */
+			char *read[] = {"wl-paste", "-n", "-t", "x-special/gnome-copied-files", NULL}, *text = NULL;
+			gboolean cut = FALSE;
+			if (g_spawn_sync(NULL, read, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &text, NULL, NULL, NULL) && text) {
+				GList *files = clip_parse(text, &cut);
+				if (files)
+					transfer(files, cut);
+				if (cut)
+					g_spawn_command_line_async("wl-copy -c", NULL);
+			}
+			g_free(text);
+		} else if (given && !strcmp(verb, "look")) {
+			cmd_look();
+		} else if (given && !strcmp(verb, "info")) {
+			cmd_info();
+		} else if (given && !strcmp(verb, "compress")) {
+			cmd_compress();
+		}
+		/* until the work is done and the window that shows a file is closed */
+		for (gboolean more = TRUE; more;) {
+			GList *all = gtk_window_list_toplevels();
+			more = busy;
+			for (GList *l = all; l; l = l->next)
+				more |= l->data != (gpointer)window && gtk_widget_get_visible(l->data);
+			g_list_free(all);
+			if (more)
+				gtk_main_iteration();
+		}
 		return 0;
 	}
 	gboolean unpack = argc > 2 && !strcmp(argv[1], "--unpack");

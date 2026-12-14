@@ -2357,8 +2357,8 @@ static void draw_cal(void)
  * pulls a frame open that chooses what it touches. The chosen files can be dragged to
  * another place of the desktop, which is kept (the file "desktop" beside bar.conf), into
  * a folder, onto the Trash, or to another program. While the desktop was the last thing
- * clicked it has the keyboard: Enter opens, F2 renames, Delete moves to the Trash,
- * Control+A chooses all, Escape none.
+ * clicked it has the keyboard: Enter opens, Space looks, F2 renames, Delete moves to the
+ * Trash, Control+C, X and V copy, cut and paste, Control+A chooses all, Escape none.
  *
  * Each icon is a small surface on the background; its picture is sent once and let go
  * here, so the icons cost this process no memory but their names. A file's name can hold
@@ -2857,6 +2857,7 @@ static void desk_init(void)
 {
 	const char *home = getenv("HOME");
 	snprintf(desk.dir, sizeof desk.dir, "%s/Desktop", home ? home : "");
+	mkdir(desk.dir, 0755); /* user.sh makes it; without it the desktop would have no menu */
 	if (menu_watch >= 0)
 		desk.wd = inotify_add_watch(menu_watch, desk.dir, IN_ONLYDIR | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_CLOSE_WRITE);
 }
@@ -2890,18 +2891,49 @@ static void desk_run(const char *verb, const char *to)
 		free(argv[--n]);
 }
 
-/* A line of a file's menu. */
+/* Put the chosen files on the clipboard as Files does, so that its Paste takes them: the
+ * word "copy" or "cut" and their addresses. wl-copy holds them (a process of 0.1 MB, until
+ * something else is copied), as it holds a screenshot. */
+static void desk_copy(bool cut)
+{
+	enum { MOST = 100 * 1024 }; /* one word of a command line holds no more */
+	char *text = malloc(MOST + 2200);
+	if (!text)
+		return;
+	strcpy(text, cut ? "cut\n" : "copy\n");
+	size_t len = strlen(text), start = len;
+	for (int i = 0; i < desk.n && len < MOST; i++)
+		if (desk.files[i].chosen)
+			len += uri_of(text + len, 2200, desk.dir, desk.files[i].name);
+	if (len > start)
+		run((char *[]){"wl-copy", "-t", "x-special/gnome-copied-files", "--", text, NULL}, false);
+	free(text);
+}
+
+/* A line of the desktop's menus, or its key. */
+enum {
+	DESK_OPEN, DESK_RENAME, DESK_TRASH, DESK_LOOK, DESK_INFO, DESK_COMPRESS, /* these are words for vola-files */
+	DESK_CUT, DESK_COPY, DESK_PASTE, DESK_FOLDER, DESK_LINE_UP,
+};
 static void desk_act(int what)
 {
+	static const char *const verbs[] = {"open", "rename", "trash", "look", "info", "compress"};
 	char path[600];
+	int chosen = 0;
+	for (int i = 0; i < desk.n; i++)
+		chosen += desk.files[i].chosen;
 	snprintf(path, sizeof path, "%sdesktop", cfg.dir);
-	if (what == 3) {
-		run((char *[]){"vola-files", desk.dir, NULL}, false);
-	} else if (what == 4) { /* forget the places: the files line up by name again */
+	if (what == DESK_CUT || what == DESK_COPY) {
+		desk_copy(what == DESK_CUT);
+	} else if (what == DESK_PASTE || what == DESK_FOLDER) {
+		run((char *[]){"vola-files", "--desktop", what == DESK_PASTE ? "paste" : "folder", desk.dir, NULL}, false);
+	} else if (what == DESK_INFO && !chosen) { /* beside the files: the desktop itself */
+		run((char *[]){"vola-files", "--desktop", "info", desk.dir, NULL}, false);
+	} else if (what == DESK_LINE_UP) { /* forget the places: the files line up by name again */
 		unlink(path);
 		desk_list();
-	} else {
-		desk_run(what == 0 ? "open" : what == 1 ? "rename" : "trash", NULL);
+	} else if (chosen == 1 || (what != DESK_RENAME && what != DESK_LOOK && what != DESK_INFO)) {
+		desk_run(verbs[what], NULL);
 	}
 }
 
@@ -2912,11 +2944,17 @@ static void desk_key(uint32_t key)
 	for (int i = 0; i < desk.n; i++)
 		chosen += desk.files[i].chosen;
 	if (key == KEY_DELETE)
-		desk_run("trash", NULL);
+		desk_act(DESK_TRASH);
 	else if (key == KEY_ENTER || key == KEY_KPENTER)
-		desk_run("open", NULL);
-	else if (key == KEY_F2 && chosen == 1)
-		desk_run("rename", NULL);
+		desk_act(DESK_OPEN);
+	else if (key == KEY_F2)
+		desk_act(DESK_RENAME);
+	else if (key == KEY_SPACE && chosen)
+		desk_act(DESK_LOOK);
+	else if ((key == KEY_C || key == KEY_X) && (mods & 4))
+		desk_act(key == KEY_C ? DESK_COPY : DESK_CUT);
+	else if (key == KEY_V && (mods & 4))
+		desk_act(DESK_PASTE);
 	else if (key == KEY_ESC)
 		desk_choose(-1);
 	else if (key == KEY_A && (mods & 4))
@@ -3189,8 +3227,7 @@ static void drop_read(void)
 
 /* The desktop. Left click: choose a file, with Shift or Control one more or one less;
  * twice: open it. Held and moved: drag it, with the other chosen ones; beside the files,
- * pull the frame open. Right click: the file's menu, or beside the files the menu of the
- * desktop, which vola-wm opens on the screens that have no files. */
+ * pull the frame open. Right click: the file's menu, or beside the files the desktop's. */
 static void click_desk(uint32_t button, uint32_t serial, uint32_t time)
 {
 	int i = desk_at(pointer_x, pointer_y);
@@ -3206,29 +3243,39 @@ static void click_desk(uint32_t button, uint32_t serial, uint32_t time)
 	/* a click on one of several chosen files keeps them all, for the drag or the menu */
 	if (i >= 0 ? !desk.files[i].chosen : !(more && button == BTN_LEFT))
 		desk_choose(i);
-	if (button == BTN_RIGHT && i >= 0) {
+	if (button == BTN_RIGHT) {
+		/* the lines of the same menus in a window of Files (src/vola-files.c, on_button()) */
 		struct level *l = &menu.level[0];
+		struct item *it;
 		int chosen = 0;
 		for (int k = 0; k < desk.n; k++)
 			chosen += desk.files[k].chosen;
 		l->n = 0;
-		item_add(l, "Open", ACT_DESK)->id = 0;
-		struct item *it = item_add(l, "Rename…", ACT_DESK);
-		it->id = 1;
-		it->enabled = chosen == 1;
-		item_add(l, "Move to Trash", ACT_DESK)->id = 2;
-		item_sep(l);
-		item_add(l, "Show Desktop in Files", ACT_DESK)->id = 3;
-		item_add(l, "Line Up by Name", ACT_DESK)->id = 4;
+		if (i >= 0) {
+			item_add(l, "Open", ACT_DESK)->id = DESK_OPEN;
+			(it = item_add(l, "Quick Look", ACT_DESK))->id = DESK_LOOK;
+			it->enabled = chosen == 1;
+			(it = item_add(l, "Get Info", ACT_DESK))->id = DESK_INFO;
+			it->enabled = chosen == 1;
+			item_sep(l);
+			item_add(l, "Cut", ACT_DESK)->id = DESK_CUT;
+			item_add(l, "Copy", ACT_DESK)->id = DESK_COPY;
+			(it = item_add(l, "Rename…", ACT_DESK))->id = DESK_RENAME;
+			it->enabled = chosen == 1;
+			item_add(l, "Compress", ACT_DESK)->id = DESK_COMPRESS;
+			item_sep(l);
+			item_add(l, "Move to Trash", ACT_DESK)->id = DESK_TRASH;
+		} else {
+			item_add(l, "New Folder", ACT_DESK)->id = DESK_FOLDER;
+			item_add(l, "Paste", ACT_DESK)->id = DESK_PASTE;
+			item_sep(l);
+			item_add(l, "Get Info", ACT_DESK)->id = DESK_INFO;
+			item_run(l, "Change Wallpaper…", "vola-settings Appearance");
+			item_sep(l);
+			item_add(l, "Clean Up by Name", ACT_DESK)->id = DESK_LINE_UP;
+		}
 		menu.dbus = false;
 		menu_show(DESK_MENU, pointer_x, pointer_y);
-	} else if (button == BTN_RIGHT) {
-		/* as vola-wm tells it: the pointer in the part of the screen the bar and the dock leave free */
-		char cmd[96];
-		int bottom = cfg.hide ? 0 : dock_panel_h() + DOCK_EDGE + 4;
-		snprintf(cmd, sizeof cmd, "VOLA_POINTER='%d %d %d %d' desktop-menu", pointer_x,
-			pointer_y > HEIGHT ? pointer_y - HEIGHT : 0, desk.w, desk.h - HEIGHT - bottom);
-		spawn(cmd, false);
 	} else if (i >= 0 && i == desk.last && time - desk.last_time < 400) {
 		desk_run("open", NULL);
 		desk.last = -1;
@@ -3910,7 +3957,7 @@ static void bg_create(struct output *o)
 		return;
 	o->bg = wl_compositor_create_surface(compositor);
 	struct wl_region *none = wl_compositor_create_region(compositor);
-	wl_surface_set_input_region(o->bg, none); /* clicks on the desktop go to the compositor: a right click opens the menu; not on the screen with the files, see desk_place() */
+	wl_surface_set_input_region(o->bg, none); /* a second screen's background takes no clicks; the one with the files does, see desk_place() */
 	wl_region_destroy(none);
 	o->bg_viewport = wp_viewporter_get_viewport(viewporter, o->bg);
 	o->bg_layer = zwlr_layer_shell_v1_get_layer_surface(shell, o->bg, o->wl,

@@ -109,7 +109,7 @@ fingers on the desktop, an on-screen keyboard.
 |---|---|
 | Super+Space | Launcher (fuzzel): type to filter, arrows or the wheel to move |
 | The first icon of the dock | Every application as a grid of icons over the whole screen. Click one to start it; click beside them or press Esc to close. Type to search by name (Enter starts the first one found, Esc empties the search). Arrows and Enter work too; the wheel or Page Down shows the next page |
-| Right click on the desktop | Menu: new folder, applications, web, files, terminal, settings, lock, suspend, log out, restart, power off |
+| Right click on the desktop | As in the Finder: New Folder, Paste, Get Info, Change Wallpaper, Clean Up by Name; on a file, the menu a window of Files has for it. Lock, sleep, restart and the rest are in the Vola menu of the bar |
 | Super+Return | Terminal (foot) |
 | Super+E | Files (`vola-files`) |
 | Super+I | Settings |
@@ -183,17 +183,18 @@ it (also Unpack Archive in the File menu). It runs only while a window is open.
 
 The files of `~/Desktop` are icons on the background of the first screen, from the top right corner down.
 A click chooses one, with Shift or Control one more; a drag over the empty desktop pulls a frame open that
-chooses what it touches. Two clicks, or Enter, open; a right click has Open, Rename, Move to Trash, Show
-Desktop in Files and Line Up by Name. F2 renames, Delete moves to the Trash, Control+A chooses all, Escape
-none: the desktop has the keyboard after a click on it, until a window is clicked or opens. The chosen files
-can be dragged to another place of the desktop, which is kept (`~/.config/vola/desktop`), into a folder on
+chooses what it touches. Two clicks, or Enter, open; a right click has Open, Quick Look, Get Info, Cut, Copy,
+Rename, Compress and Move to Trash, as in a window of Files. Space is Quick Look, F2 renames, Delete moves to
+the Trash, Control+C, X and V copy, cut and paste, Control+A chooses all, Escape none: the desktop has the
+keyboard after a click on it, until a window is clicked or opens. The chosen files can be dragged to another
+place of the desktop, which is kept (`~/.config/vola/desktop`; Clean Up by Name forgets it), into a folder on
 it, onto the Trash of the dock, and into a window of Files or of another program; files dragged out of
 Files land where they are let go. A new file takes the first free place. The bar draws the icons (no
 process is added, and the bar grows by about 0.1 MB); `vola-files` is started for a moment to make their
 pictures and for every piece of work on a file, so what is there already is asked about as in its window.
 Limits: the first screen only; at most 128 files, and no more than the screen has places for (the others
-are in Files); a file that is renamed takes a free place; copy and paste, Quick Look and Get Info are in
-Files (Show Desktop in Files).
+are in Files); a file that is renamed takes a free place; Open With is in Files only; what is copied here
+can be pasted here and in Files, not in other programs; a second screen's desktop has no menu.
 
 ![Files on the desktop, four of them chosen](docs/screenshots/69-desktop-files.png)
 
