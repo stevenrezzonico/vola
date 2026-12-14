@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot
+Comment=A picture of the whole screen or of a part of it
+Exec=screenshot menu
+Icon=applets-screenshooter
+Categories=Utility;

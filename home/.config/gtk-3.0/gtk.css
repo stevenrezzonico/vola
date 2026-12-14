@@ -197,6 +197,17 @@ popover.background {
   border-radius: @radius@px;
   padding: 4px;
 }
+/* The window a menu or a list's popup lives in is a square: it draws nothing of its own, and
+   its shadow has the menu's corners, so no square shows behind the round ones. */
+window.popup,
+.csd.popup {
+  background-color: transparent;
+}
+.csd.popup decoration {
+  border-radius: @radius@px;
+  border: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+}
 menu menuitem {
   border-radius: 4px;
   padding: 5px 10px;
