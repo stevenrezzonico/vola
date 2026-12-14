@@ -31,6 +31,7 @@ run() {
 
 # VOLA_ROOT: a directory to take for /, for test.sh (with --dry-run).
 root=${VOLA_ROOT:-}
+[ -z "$root" ] || [ -n "$dry" ] || { echo "uninstall.sh: VOLA_ROOT is for --dry-run only" >&2; exit 1; }
 backups=$root/var/backups/vola
 saved=$backups/$(date +%Y%m%d-%H%M%S)-uninstall
 # save FILE: keep the file as it is now, before it is removed or overwritten.

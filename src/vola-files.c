@@ -1566,9 +1566,11 @@ static void eject_run(GTask *task, gpointer source, gpointer name, GCancellable 
 	g_task_return_pointer(task, err, g_free);
 }
 
+static gboolean ejecting; /* one at a time: a second click must not eject what is already going */
 static void eject_done(GObject *source, GAsyncResult *result, gpointer data)
 {
 	char *err = g_task_propagate_pointer(G_TASK(result), NULL);
+	ejecting = FALSE;
 	if (err)
 		tell("The disk could not be ejected.", err);
 	g_free(err);
@@ -1577,6 +1579,9 @@ static void eject_done(GObject *source, GAsyncResult *result, gpointer data)
 static void on_eject(GtkButton *button, gpointer row)
 {
 	GFile *f = g_object_get_data(row, "file"), *home = home_dir();
+	if (ejecting)
+		return;
+	ejecting = TRUE;
 	if (inside(dir, f))
 		go(home, TRUE); /* an open folder would keep the stick busy */
 	GTask *task = g_task_new(NULL, NULL, eject_done, NULL);
