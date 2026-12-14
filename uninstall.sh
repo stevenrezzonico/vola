@@ -29,38 +29,40 @@ run() {
 }
 [ -n "$dry" ] || [ "$(id -u)" -eq 0 ] || { echo "uninstall.sh: run as root, or use --dry-run" >&2; exit 1; }
 
-backups=/var/backups/vola
+# VOLA_ROOT: a directory to take for /, for test.sh (with --dry-run).
+root=${VOLA_ROOT:-}
+backups=$root/var/backups/vola
 saved=$backups/$(date +%Y%m%d-%H%M%S)-uninstall
 # save FILE: keep the file as it is now, before it is removed or overwritten.
 save() {
-	[ -f "$1" ] || return 0
+	[ -f "$root$1" ] || return 0
 	run mkdir -p "$saved$(dirname "$1")"
-	run cp -p "$1" "$saved$1"
+	run cp -p "$root$1" "$saved$1"
 }
 # undo FILE: a file Vola created goes; any other comes back from its oldest backup.
 undo() {
 	if grep -qxF "$1" "$backups/created" 2>/dev/null; then
-		if [ -e "$1" ]; then
+		if [ -e "$root$1" ]; then
 			echo "remove $1"
 			save "$1"
-			run rm -f "$1"
+			run rm -f "$root$1"
 		fi
 		return 0
 	fi
 	for d in "$backups"/*/; do # timestamps: the first is the oldest
 		case $d in *-uninstall/) continue ;; esac # what an earlier uninstall saved is not an original
 		if [ -f "$d${1#/}" ]; then
-			cmp -s "$d${1#/}" "$1" && return 0
+			cmp -s "$d${1#/}" "$root$1" && return 0
 			echo "restore $1 from $d"
 			save "$1"
-			run cp -p "$d${1#/}" "$1"
+			run cp -p "$d${1#/}" "$root$1"
 			return 0
 		fi
 	done
-	if [ -e "$1" ] && [ "${2:-}" != keep ]; then
+	if [ -e "$root$1" ] && [ "${2:-}" != keep ]; then
 		echo "remove $1"
 		save "$1"
-		run rm -f "$1"
+		run rm -f "$root$1"
 	fi
 }
 

@@ -1,12 +1,9 @@
 #!/bin/sh
-# Application list as an openbox pipe menu (no longer used by the desktop) and, with
-# --list, for the application grid (src/vola-apps.c): name, command, icon name, with
-# tabs between.
+# Application list for the application grid (src/vola-apps.c): name, command, icon name,
+# with tabs between.
 # Reads the same .desktop files as fuzzel, so a new package shows up at once.
-# Runs only while the menu or the grid opens. Arguments: directories to read instead of
-# the defaults.
-list=
-[ "${1:-}" != --list ] || { list=1; shift; }
+# Runs only while the grid opens. Arguments: directories to read instead of the defaults.
+[ "${1:-}" != --list ] || shift # the only form there is; the grid still names it
 [ $# -gt 0 ] || appimage-sync 2>/dev/null || true
 [ $# -gt 0 ] || set -- "${XDG_DATA_HOME:-$HOME/.local/share}/applications" /usr/share/applications
 
@@ -47,11 +44,4 @@ entries() {
 	END { entry() }' "$@" | sort -f
 }
 
-if [ -n "$list" ]; then
-	entries "$@"
-	exit
-fi
-echo '<openbox_pipe_menu>'
-entries "$@" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g' |
-	awk -F'\t' '{ printf "<item label=\"%s\"><action name=\"Execute\" command=\"%s\" /></item>\n", $1, $2 }'
-echo '</openbox_pipe_menu>'
+entries "$@"

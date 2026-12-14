@@ -91,7 +91,9 @@ fi
 say "files"
 backup=/var/backups/vola/$(date +%Y%m%d-%H%M%S)
 tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
+building=
+# The packages for the compiler go again however the script ends.
+trap 'rm -f "$tmp"; [ -z "$building" ] || apk del -q .vola-build' EXIT
 
 # place DEST MODE: install $tmp at DEST, unless DEST is already identical.
 place() {
@@ -136,7 +138,10 @@ fi
 # They are compiled here, and the compiler removed again.
 compile=
 for p in vola-bar vola-apps vola-wm vola-settings vola-files vola-dialog; do
-	if [ -f "/usr/local/bin/$p" ] && [ ! "$here/src/$p.c" -nt "/usr/local/bin/$p" ]; then
+	b=/usr/local/bin/$p
+	# Its self-test fails when a library it was linked to is gone (a new Alpine release).
+	if [ -f "$b" ] && [ ! "$here/src/$p.c" -nt "$b" ] && [ ! "$here/src/build.sh" -nt "$b" ] &&
+		[ ! "$here/protocols/appmenu.xml" -nt "$b" ] && "$b" --test >/dev/null 2>&1; then
 		: # compiled by an earlier run, source unchanged
 	else
 		compile="$compile $p"
@@ -155,12 +160,14 @@ if [ -n "$compile" ]; then
 	done
 	if [ -z "$dry" ]; then
 		# shellcheck disable=SC2086
+		building=1
 		apk add -q --virtual .vola-build $build
 		for p in $compile; do
-			sh "$here/src/build.sh" "$p" "$tmp" || { apk del -q .vola-build; die "$p did not compile"; }
+			sh "$here/src/build.sh" "$p" "$tmp" || die "$p did not compile"
 			place "/usr/local/bin/$p" 755
 		done
 		apk del -q .vola-build
+		building=
 	fi
 fi
 # WhiteSur icons (GPL-3.0) are not an Alpine package.
@@ -212,18 +219,7 @@ wpa=${VOLA_WPA:-/etc/wpa_supplicant/wpa_supplicant.conf}
 iwd_dir=${VOLA_IWD:-/var/lib/iwd}
 if [ -f "$wpa" ]; then
 	[ -n "$dry" ] || (umask 077 && mkdir -p "$iwd_dir")
-	(umask 077 && awk -v dir="$iwd_dir" -v dry="$dry" '
-		/^[ \t]*ssid="/ { s = $0; sub(/^[^"]*"/, "", s); sub(/"[^"]*$/, "", s) }
-		/^[ \t]*psk=/ { p = $0; sub(/^[ \t]*psk=/, "", p) }
-		/^[ \t]*}/ {
-			f = dir "/" s ".psk"
-			if (s ~ /^[A-Za-z0-9 _-]+$/ && p != "" && system("test -e \"" f "\"") != 0) {
-				print (dry == "" ? "" : "would do: ") "Wi-Fi network \"" s "\" goes to iwd"
-				if (p ~ /^"/) { gsub(/^"|"$/, "", p); p = "Passphrase=" p } else p = "PreSharedKey=" p
-				if (dry == "") { printf "[Security]\n%s\n", p >f; close(f) }
-			}
-			s = p = ""
-		}' "$wpa")
+	(umask 077 && awk -v dir="$iwd_dir" -v dry="$dry" -f "$here/wifi-to-iwd.awk" "$wpa")
 fi
 interfaces=/etc/network/interfaces
 if grep -Eq '^(auto|iface|allow-hotplug)[[:space:]]+wl' "$interfaces"; then

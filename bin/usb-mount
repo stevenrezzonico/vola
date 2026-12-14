@@ -43,12 +43,18 @@ add)
 	fi
 	;;
 remove)
-	if mountpoint -q "$dir"; then
-		# Lazy unmount as fallback: after an unplug the device is already gone.
-		umount "$dir" 2>/dev/null || umount -l "$dir"
-		log "unmounted $dir"
+	# Only what "add" mounted: the source is this device, and the device is a USB one or
+	# already unplugged. A disk someone else mounted under /media, and /media/cdrom, stay.
+	src=$(awk -v d="$dir" '$2 == d { s = $1 } END { print s }' /proc/mounts)
+	[ -n "$src" ] || exit 0
+	if [ "$src" != "$dev" ] || { [ -e "$dev" ] && ! udevadm info --query=property --name="$dev" | grep -qx 'ID_BUS=usb'; }; then
+		echo "usb-mount: $dir is not a USB disk" >&2
+		exit 1
 	fi
-	[ ! -d "$dir" ] || rmdir "$dir"
+	# Lazy unmount as fallback: after an unplug the device is already gone.
+	umount "$dir" 2>/dev/null || umount -l "$dir"
+	log "unmounted $dir"
+	rmdir "$dir"
 	;;
 *)
 	echo "usage: usb-mount add|remove KERNEL-NAME" >&2

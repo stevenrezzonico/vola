@@ -6,6 +6,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 
+awk -f wifi-to-iwd.awk /dev/null || fail "syntax: wifi-to-iwd.awk"
 for f in setup.sh install.sh uninstall.sh user.sh config.sh theme/*.sh icons/*.sh bin/* vm/*.sh home/.profile system/etc/zzz.d/suspend/* system/etc/local.d/*; do
 	sh -n "$f" || fail "syntax: $f"
 done
@@ -120,13 +121,9 @@ printf '[Desktop Entry]\nType=Application\nName=Web & Mail\nExec=web %%U\n' >"$t
 printf '[Desktop Entry]\nType=Application\nName=Top\nExec=htop\nTerminal=true\n' >"$t/apps2/top.desktop"
 printf '[Desktop Entry]\nType=Application\nName=Junk\nExec=junk\n' >"$t/apps2/junk.desktop"
 printf '[Desktop Entry]\nHidden=true\n' >"$t/apps1/junk.desktop"
-want='<openbox_pipe_menu>
-<item label="Top"><action name="Execute" command="foot htop" /></item>
-<item label="Web &amp; Mail"><action name="Execute" command="web" /></item>
-</openbox_pipe_menu>'
-[ "$(sh bin/app-menu "$t/apps1" "$t/apps2")" = "$want" ] || fail "app-menu output"
-# --list, for the application grid: name, command, icon name.
+# Name, command, icon name; "--list" is an old name for the same.
 printf 'Icon=globe\n' >>"$t/apps2/web.desktop"
+[ "$(sh bin/app-menu "$t/apps1" "$t/apps2")" = "$(sh bin/app-menu --list "$t/apps1" "$t/apps2")" ] || fail "app-menu without --list"
 [ "$(sh bin/app-menu --list "$t/apps1" "$t/apps2")" = "$(printf 'Top\tfoot htop\t\nWeb & Mail\tweb\tglobe')" ] || fail "app-menu --list"
 grep -q "^launcher vola-apps\$" "$t/out/.config/vola/bar.conf" || fail "the launcher button should open the grid"
 
@@ -141,7 +138,7 @@ grep -qx 'Name=My App-1.2' "$e" || fail "appimage-sync: name"
 grep -qx "Exec=\"$t/ai/Applications/My App-1.2-x86_64.AppImage\"" "$e" || fail "appimage-sync: exec"
 [ -x "$t/ai/Applications/My App-1.2-x86_64.AppImage" ] || fail "appimage-sync: not made executable"
 [ "$(find "$t/ai/.local/share/applications" -type f | wc -l)" -eq 1 ] || fail "appimage-sync: unsafe name not skipped"
-sh bin/app-menu "$t/ai/.local/share/applications" | grep -q "label=\"My App-1.2\".*command=\"&quot;$t/ai/Applications/My App-1.2-x86_64.AppImage&quot;\"" || fail "app-menu: AppImage entry"
+sh bin/app-menu "$t/ai/.local/share/applications" | grep -qF "$(printf 'My App-1.2\t"%s"' "$t/ai/Applications/My App-1.2-x86_64.AppImage")" || fail "app-menu: AppImage entry"
 rm "$t/ai/Applications/My App-1.2-x86_64.AppImage"
 HOME=$t/ai XDG_DATA_HOME='' sh bin/appimage-sync
 [ ! -f "$e" ] || fail "appimage-sync: stale entry kept"
@@ -212,5 +209,67 @@ al on >/dev/null && al on >/dev/null || fail "autologin on"
 grep -qx 'tty2::respawn:/sbin/getty 38400 tty2' "$d/inittab" || fail "autologin changed tty2"
 [ "$(find "$d/backup" -name inittab | wc -l)" -eq 1 ] || fail "autologin: one backup"
 al off >/dev/null && cmp -s "$d/inittab" "$d/first" || fail "autologin off gives the first file back"
+
+# usb-mount: a name that is not a kernel name is refused before anything is looked at.
+for n in '' ../x SDB1 'sdb1 x' sdb/1; do
+	for a in add remove; do
+		[ "$(sh bin/usb-mount "$a" "$n" 2>/dev/null; echo $?)" = 2 ] || fail "usb-mount $a '$n' should end with 2"
+	done
+done
+
+# The Wi-Fi networks of wpa_supplicant as iwd files: passphrase, key, and what is skipped.
+mkdir "$t/iwd"
+echo kept >"$t/iwd/Old.psk"
+cat >"$t/wpa.conf" <<'EOF'
+network={
+	ssid="Home Net"
+	psk=" a\b"c"
+}
+network={
+	ssid="Key_1"
+	psk=0123abcd
+}
+network={
+	ssid="Open"
+	key_mgmt=NONE
+}
+network={
+	ssid="Odd/Name"
+	psk="x"
+}
+network={
+	ssid="Old"
+	psk="new"
+}
+EOF
+cat >"$t/want.psk" <<'EOF'
+[Security]
+Passphrase=\sa\\b"c
+EOF
+out=$(awk -v dir="$t/iwd" -v dry= -f wifi-to-iwd.awk "$t/wpa.conf")
+cmp -s "$t/iwd/Home Net.psk" "$t/want.psk" || fail "Wi-Fi: passphrase"
+[ "$(cat "$t/iwd/Key_1.psk")" = "$(printf '[Security]\nPreSharedKey=0123abcd')" ] || fail "Wi-Fi: key"
+[ "$(cat "$t/iwd/Old.psk")" = kept ] || fail "Wi-Fi: a file of iwd was replaced"
+[ "$(find "$t/iwd" -type f | wc -l)" -eq 3 ] || fail "Wi-Fi: an open or oddly named network was written"
+! echo "$out" | grep -q 'b"c\|0123abcd' || fail "Wi-Fi: a passphrase was printed"
+awk -v dir="$t/iwd2" -v dry=1 -f wifi-to-iwd.awk "$t/wpa.conf" | grep -qx 'would do: Wi-Fi network "Home Net" goes to iwd' || fail "Wi-Fi: dry run"
+[ ! -e "$t/iwd2" ] || fail "Wi-Fi: the dry run wrote"
+
+# uninstall.sh --dry-run on a made-up system: a created file goes, a replaced one comes back
+# from the oldest backup, an edited one without a backup stays, and nothing is changed.
+r=$t/un b=$t/un/var/backups/vola
+mkdir -p "$r/usr/local/bin" "$r/etc/conf.d" "$b/20250101-000000-uninstall/etc" "$b/20260101-000000/etc" "$b/20260201-000000/etc"
+: >"$r/usr/local/bin/vola-wm"
+echo /usr/local/bin/vola-wm >"$b/created"
+echo now >"$r/etc/inittab"
+echo wrong >"$b/20250101-000000-uninstall/etc/inittab"
+echo first >"$b/20260101-000000/etc/inittab"
+echo second >"$b/20260201-000000/etc/inittab"
+: >"$r/etc/conf.d/seatd"
+out=$(VOLA_ROOT=$r sh uninstall.sh --dry-run)
+echo "$out" | grep -qx "remove /usr/local/bin/vola-wm" || fail "uninstall: a created file should go"
+echo "$out" | grep -qx "restore /etc/inittab from $b/20260101-000000/" || fail "uninstall: the oldest backup"
+! echo "$out" | grep -q "^remove /etc/conf.d/seatd" || fail "uninstall: an edited file without a backup should stay"
+[ -f "$r/usr/local/bin/vola-wm" ] && [ "$(cat "$r/etc/inittab")" = now ] && [ -f "$b/created" ] || fail "uninstall: the dry run changed something"
 
 echo "all checks passed"

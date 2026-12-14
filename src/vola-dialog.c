@@ -129,7 +129,10 @@ static int run_doas(char **command, const char *password, bool *wrong)
 			break; /* the command ended */
 		n += (size_t)got;
 		out[n] = 0;
-		if (!sent && strstr(out, "assword")) {
+		/* Only the question of doas itself, "doas (me@host) password: ": a command that
+		 * prints the word must not get the password as its input. */
+		const char *asks = sent ? NULL : strstr(out, "doas (");
+		if (asks && strstr(asks, ") password: ")) {
 			if (write(fd, password, strlen(password)) < 0 || write(fd, "\n", 1) < 0)
 				break;
 			sent = true;

@@ -271,6 +271,46 @@ static cairo_surface_t *load_icon(const char *path, int px)
 	return NULL;
 }
 
+/* ~/.cache/vola/dock, made when missing: the pictures of the dock and of the grid as PNG
+ * files, so each is drawn from its SVG only once. user.sh empties it when the icons change. */
+static const char *cache_dir(void)
+{
+	static char dir[600];
+	const char *cache = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+	if (dir[0])
+		return dir;
+	if (cache && cache[0])
+		snprintf(dir, sizeof dir - 16, "%s", cache);
+	else
+		snprintf(dir, sizeof dir - 16, "%s/.cache", home ? home : "");
+	mkdir(dir, 0700);
+	strcat(dir, "/vola");
+	mkdir(dir, 0700);
+	strcat(dir, "/dock");
+	mkdir(dir, 0700);
+	return dir;
+}
+
+/* The grid's picture of an icon: from the cache, or drawn now and put there.
+ * shortcut: a package that changes its icon keeps the old picture until the icons or the
+ * mode change; the dock has the same limit. Add the file's time to the name if that hurts. */
+static cairo_surface_t *grid_icon(const char *icon, int px)
+{
+	char path[1024], out[900] = "";
+	cairo_surface_t *s;
+	if (icon[0] && !strchr(icon, '/')) { /* a name of the theme, not a file of the application */
+		snprintf(out, sizeof out, "%s/grid-%s-%d.png", cache_dir(), icon, px);
+		s = cairo_image_surface_create_from_png(out);
+		if (cairo_surface_status(s) == CAIRO_STATUS_SUCCESS)
+			return s;
+		cairo_surface_destroy(s);
+	}
+	s = resolve(icon, path, sizeof path) ? load_icon(path, px) : NULL;
+	if (s && out[0])
+		cairo_surface_write_to_png(s, out);
+	return s;
+}
+
 /* --- layout ---------------------------------------------------------------- */
 
 /* The grid for the surface's size: as many columns and rows as fit, centred. Every page
@@ -370,10 +410,8 @@ static void draw_app(cairo_t *cr, PangoLayout *label, PangoLayout *letter, int i
 		cairo_fill(cr);
 	}
 	if (!a->tried) {
-		char path[1024];
 		a->tried = true;
-		if (resolve(a->icon, path, sizeof path))
-			a->picture = load_icon(path, ICON * scale);
+		a->picture = grid_icon(a->icon, ICON * scale);
 	}
 	int ix = x + (CELL_W - ICON) / 2, iy = y + 14;
 	if (a->picture) {
@@ -905,17 +943,7 @@ static void desktop_entry(const char *id, char *name, char *exec, char *icon, si
  * pictures are kept in ~/.cache/vola/dock and drawn only once. */
 static int dock_entries(int px, int n, char **ids)
 {
-	const char *cache = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
-	char dir[600];
-	if (cache && cache[0])
-		snprintf(dir, sizeof dir, "%s", cache);
-	else
-		snprintf(dir, sizeof dir, "%s/.cache", home ? home : "");
-	mkdir(dir, 0700);
-	strcat(dir, "/vola");
-	mkdir(dir, 0700);
-	strcat(dir, "/dock");
-	mkdir(dir, 0700);
+	const char *dir = cache_dir();
 	if (px < 16 || px > 512)
 		return 2;
 	add_theme("Vola", 0);

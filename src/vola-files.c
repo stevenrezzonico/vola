@@ -573,8 +573,22 @@ static GList *chosen(void)
 
 /* --- copy, move, trash ------------------------------------------------------ */
 
+/* Without a dest the job deletes src for good; replace then says "and make the folder
+ * again, empty", which is how the Trash is emptied. */
 struct job { GFile *src, *dest; gboolean replace; };
 struct batch { GArray *jobs; gboolean move; char *error; };
+
+static gboolean job_run(struct batch *b, struct job *j, GError **error)
+{
+	if (j->dest)
+		return (b->move ? move_tree : copy_tree)(j->src, j->dest, j->replace, error);
+	if (!j->replace)
+		return delete_tree(j->src, error);
+	if (g_file_query_exists(j->src, NULL) && !delete_tree(j->src, error))
+		return FALSE;
+	g_mkdir_with_parents(g_file_peek_path(j->src), 0700);
+	return TRUE;
+}
 
 static void batch_run(GTask *task, gpointer source, gpointer data, GCancellable *c)
 {
@@ -582,7 +596,7 @@ static void batch_run(GTask *task, gpointer source, gpointer data, GCancellable 
 	for (guint i = 0; i < b->jobs->len && !b->error; i++) {
 		struct job *j = &g_array_index(b->jobs, struct job, i);
 		GError *error = NULL;
-		if (!(b->move ? move_tree : copy_tree)(j->src, j->dest, j->replace, &error)) {
+		if (!job_run(b, j, &error)) {
 			char *name = g_file_get_basename(j->src);
 			b->error = g_strdup_printf("%s: %s", name, error->message);
 			g_free(name);
@@ -595,17 +609,34 @@ static void batch_run(GTask *task, gpointer source, gpointer data, GCancellable 
 static void batch_done(GObject *source, GAsyncResult *result, gpointer data)
 {
 	struct batch *b = data;
+	gboolean deleted = b->jobs->len && !g_array_index(b->jobs, struct job, 0).dest;
 	busy = FALSE;
 	if (b->error)
-		tell(b->move ? "Not everything could be moved." : "Not everything could be copied.", b->error);
+		tell(deleted ? "Not everything could be deleted." : b->move ? "Not everything could be moved." : "Not everything could be copied.", b->error);
 	for (guint i = 0; i < b->jobs->len; i++) {
 		g_object_unref(g_array_index(b->jobs, struct job, i).src);
-		g_object_unref(g_array_index(b->jobs, struct job, i).dest);
+		g_clear_object(&g_array_index(b->jobs, struct job, i).dest);
 	}
 	g_array_free(b->jobs, TRUE);
 	g_free(b->error);
 	g_free(b);
 	load();
+}
+
+/* Do the jobs on a thread of their own, so the window goes on answering; none: nothing. */
+static void batch_start(struct batch *b, const char *doing)
+{
+	if (!b->jobs->len) {
+		g_array_free(b->jobs, TRUE);
+		g_free(b);
+		return;
+	}
+	busy = TRUE;
+	gtk_label_set_text(GTK_LABEL(status), doing);
+	GTask *task = g_task_new(NULL, NULL, batch_done, b);
+	g_task_set_task_data(task, b, NULL);
+	g_task_run_in_thread(task, batch_run);
+	g_object_unref(task);
 }
 
 /* Copy or move files into the open folder. What is already there is asked about first,
@@ -650,17 +681,7 @@ static void transfer(GList *files, gboolean move)
 	g_list_free_full(files, g_object_unref);
 	if (cancelled)
 		g_array_set_size(b->jobs, 0); /* shortcut: the refs of a cancelled batch are let go by exit; rare and small */
-	if (!b->jobs->len) {
-		g_array_free(b->jobs, TRUE);
-		g_free(b);
-		return;
-	}
-	busy = TRUE;
-	gtk_label_set_text(GTK_LABEL(status), move ? "Moving…" : "Copying…");
-	GTask *task = g_task_new(NULL, NULL, batch_done, b);
-	g_task_set_task_data(task, b, NULL);
-	g_task_run_in_thread(task, batch_run);
-	g_object_unref(task);
+	batch_start(b, move ? "Moving…" : "Copying…");
 }
 
 static char *clip_text; /* what this window put on the clipboard */
@@ -1104,54 +1125,50 @@ static void cmd_trash(void)
 {
 	GList *files = chosen();
 	gboolean forever = in_trash();
-	if (files && forever && ask("Delete these for good?", "This cannot be undone.", "Delete", NULL) != 1)
+	struct batch *b = g_new0(struct batch, 1);
+	b->jobs = g_array_new(FALSE, FALSE, sizeof(struct job));
+	if (busy || (files && forever && ask("Delete these for good?", "This cannot be undone.", "Delete", NULL) != 1))
 		g_list_free_full(g_steal_pointer(&files), g_object_unref);
 	for (GList *l = files; l; l = l->next) {
-		GError *error = NULL;
-		char *name = g_file_get_basename(l->data);
-		if (!forever && !g_file_trash(l->data, NULL, &error)) {
+		if (!forever) { /* into the Trash is a rename: done here, at once */
+			if (g_file_trash(l->data, NULL, NULL))
+				continue;
+			char *name = g_file_get_basename(l->data);
 			char *what = g_strdup_printf("\"%s\" cannot go to the Trash.", name);
 			int answer = ask(what, "Delete it for good? This cannot be undone.", "Delete", NULL);
 			g_free(what);
-			g_clear_error(&error);
-			if (answer != 1) {
-				g_free(name);
+			g_free(name);
+			if (answer != 1)
 				break;
-			}
-			delete_tree(l->data, &error);
-		} else if (forever) {
-			delete_tree(l->data, &error);
 		}
-		if (error)
-			tell("It could not be deleted.", error->message);
-		g_clear_error(&error);
-		g_free(name);
+		struct job j = {g_object_ref(l->data), NULL, FALSE};
+		g_array_append_val(b->jobs, j);
 	}
 	g_list_free_full(files, g_object_unref);
 	reload_soon();
+	batch_start(b, "Deleting…"); /* a big folder takes its time */
 }
 static void cmd_empty_trash(void)
 {
-	if (ask("Empty the Trash?", "Everything in it is deleted for good.", "Empty Trash", NULL) != 1)
+	if (busy || ask("Empty the Trash?", "Everything in it is deleted for good.", "Empty Trash", NULL) != 1)
 		return;
+	struct batch *b = g_new0(struct batch, 1);
+	b->jobs = g_array_new(FALSE, FALSE, sizeof(struct job));
 	for (int i = 0; i < 2; i++) { /* the files, and the notes on where each came from */
 		char *path = g_build_filename(g_get_user_data_dir(), "Trash", i ? "info" : "files", NULL);
-		GFile *f = g_file_new_for_path(path);
-		GError *error = NULL;
-		if (g_file_query_exists(f, NULL) && !delete_tree(f, &error))
-			tell("The Trash could not be emptied.", error->message);
-		g_clear_error(&error);
-		g_mkdir_with_parents(path, 0700);
-		g_object_unref(f);
+		struct job j = {g_file_new_for_path(path), NULL, TRUE};
+		g_array_append_val(b->jobs, j);
 		g_free(path);
 	}
-	reload_soon();
+	batch_start(b, "Emptying the Trash…");
 }
 static void cmd_close(void) { gtk_window_close(GTK_WINDOW(window)); }
 static void cmd_cut(void) { clip_put(TRUE); }
 static void cmd_copy(void) { clip_put(FALSE); }
 static void cmd_paste(void)
 {
+	if (in_trash()) /* as for a drop: things get there with "Move to Trash" only */
+		return;
 	gtk_clipboard_request_contents(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
 		gdk_atom_intern_static_string("x-special/gnome-copied-files"), clip_received, NULL);
 }
@@ -1537,19 +1554,36 @@ static void on_place(GtkListBox *box, GtkListBoxRow *row, gpointer data)
 	g_object_unref(trash);
 }
 
+/* Ejecting waits until all is written to the stick: on a thread, so the window goes on. */
+static void eject_run(GTask *task, gpointer source, gpointer name, GCancellable *c)
+{
+	char *argv[] = {"doas", "usb-mount", "remove", name, NULL}, *err = NULL;
+	int code = 0;
+	if (g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &err, &code, NULL) && !code)
+		g_clear_pointer(&err, g_free);
+	else if (!err || !err[0])
+		g_free(err), err = g_strdup("It may be in use.");
+	g_task_return_pointer(task, err, g_free);
+}
+
+static void eject_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+	char *err = g_task_propagate_pointer(G_TASK(result), NULL);
+	if (err)
+		tell("The disk could not be ejected.", err);
+	g_free(err);
+}
+
 static void on_eject(GtkButton *button, gpointer row)
 {
 	GFile *f = g_object_get_data(row, "file"), *home = home_dir();
-	char *name = g_file_get_basename(f), *err = NULL;
-	char *argv[] = {"doas", "usb-mount", "remove", name, NULL};
-	int code = 0;
 	if (inside(dir, f))
 		go(home, TRUE); /* an open folder would keep the stick busy */
-	if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &err, &code, NULL) || code)
-		tell("The disk could not be ejected.", err && err[0] ? err : "It may be in use.");
+	GTask *task = g_task_new(NULL, NULL, eject_done, NULL);
+	g_task_set_task_data(task, g_file_get_basename(f), g_free);
+	g_task_run_in_thread(task, eject_run);
+	g_object_unref(task);
 	g_object_unref(home);
-	g_free(name);
-	g_free(err);
 }
 
 static void place_add(const char *label, const char *icon, GFile *f, gboolean eject)
@@ -1825,6 +1859,12 @@ static void self_test(void)
 	g_assert(!never[0] && strstr(once, "1971"));
 	g_free(never);
 	g_free(once);
+	struct batch plain = {0}; /* emptying, as for the Trash: the folder stays, with nothing in it */
+	struct job empty = {c, NULL, TRUE};
+	struct tally left = {0, 0};
+	g_assert(job_run(&plain, &empty, NULL) && is_dir(c));
+	tally_tree(c, NULL, &left);
+	g_assert(left.items == 0);
 	g_assert(delete_tree(root, NULL) && !g_file_query_exists(root, NULL));
 	g_free(tmp);
 	g_print("vola-files: self-test passed\n");

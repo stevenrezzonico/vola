@@ -402,11 +402,37 @@ static int parse_brightness(const char *line)
 	return percent;
 }
 
-static void scale_changed(GtkRange *range, gpointer format)
+/* One command per slider at a time: a drag asks for many, and the last value is the one
+ * that counts. */
+static void scale_run(GtkRange *range);
+static void scale_done(GPid pid, gint status, gpointer range)
 {
+	g_spawn_close_pid(pid);
+	g_object_set_data(range, "busy", NULL);
+	if (g_object_steal_data(range, "again"))
+		scale_run(range);
+	g_object_unref(range);
+}
+
+static void scale_run(GtkRange *range)
+{
+	const char *format = g_object_get_data(G_OBJECT(range), "format");
 	char *command = g_strdup_printf(format, (int)gtk_range_get_value(range));
-	run(command);
+	char *argv[] = {"sh", "-c", command, NULL};
+	GPid pid;
+	if (g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &pid, NULL)) {
+		g_object_set_data(G_OBJECT(range), "busy", range);
+		g_child_watch_add(pid, scale_done, g_object_ref(range));
+	}
 	g_free(command);
+}
+
+static void scale_changed(GtkRange *range, gpointer data)
+{
+	if (g_object_get_data(G_OBJECT(range), "busy"))
+		g_object_set_data(G_OBJECT(range), "again", range);
+	else
+		scale_run(range);
 }
 
 static void add_scale(GtkWidget *page, const char *label, int value, int low, const char *format)
@@ -415,7 +441,8 @@ static void add_scale(GtkWidget *page, const char *label, int value, int low, co
 	gtk_range_set_value(GTK_RANGE(scale), value);
 	gtk_scale_set_draw_value(GTK_SCALE(scale), FALSE);
 	gtk_widget_set_size_request(scale, 220, -1);
-	g_signal_connect(scale, "value-changed", G_CALLBACK(scale_changed), (gpointer)format);
+	g_object_set_data(G_OBJECT(scale), "format", (gpointer)format);
+	g_signal_connect(scale, "value-changed", G_CALLBACK(scale_changed), NULL);
 	row(page, label, scale);
 }
 
