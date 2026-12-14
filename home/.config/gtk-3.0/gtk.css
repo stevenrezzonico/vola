@@ -331,6 +331,17 @@ stacksidebar separator {
   font-size: 0.9em;
   color: #@critical@;
 }
+/* vola-dialog --pick: a row of pictures with a label under each */
+.vd-picks {
+  padding: 14px;
+}
+.vd-pick {
+  padding: 14px 6px 10px 6px;
+  border-radius: @radius@px;
+}
+.vd-pick label {
+  font-size: 0.9em;
+}
 
 /* ---- lists of places and files (file chooser) ---- */
 placessidebar row {

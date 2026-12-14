@@ -3,8 +3,12 @@
  *
  * usage: vola-dialog [--icon NAME] --text HEADING [--detail TEXT] [--button LABEL]...
  *                    [--entry [TEXT] | --secret] [--doas COMMAND [ARGUMENT]...]
+ *        vola-dialog --pick TITLE ICON:LABEL...
  *        vola-dialog --test
  *
+ *   --pick    a row of pictures, each with a short label under it, to choose one from.
+ *             Exit status: which one, 0 for the first; Esc or the close button: how many
+ *             there are.
  *   --button  the first one is the main button (Enter); without any: "OK", and with a text
  *             field or --doas: "OK" and "Cancel"
  *   --entry   a line of text, which the main button prints; --secret hides what is typed
@@ -20,6 +24,7 @@
  *   vola-dialog --text "Empty the Trash?" --detail "You cannot undo this." --button Empty --button Cancel
  *   name=$(vola-dialog --text "Name of the new folder" --entry "untitled") || exit
  *   vola-dialog --text "Log in automatically" --doas /usr/local/sbin/autologin on
+ *   vola-dialog --pick Screenshot vola-shot-screen:"Entire Screen" vola-shot-area:Selection
  */
 #define _GNU_SOURCE
 #include <poll.h>
@@ -33,7 +38,7 @@
 
 #include <gtk/gtk.h>
 
-enum { BUTTONS = 4, ICON = 56, WIDTH = 300 };
+enum { BUTTONS = 4, ICON = 56, WIDTH = 300, PICK = 40 };
 
 struct options {
 	const char *icon, *text, *detail, *entry, *buttons[BUTTONS];
@@ -261,6 +266,59 @@ static void build(void)
 		gtk_widget_grab_focus(entry);
 }
 
+/* --- a row of pictures to choose one from ---------------------------------------- */
+
+static int npicks;
+
+static void picked(GtkButton *button, gpointer which)
+{
+	finish(GPOINTER_TO_INT(which));
+}
+
+static gboolean pick_key(GtkWidget *window, GdkEventKey *e, gpointer data)
+{
+	if (e->keyval != GDK_KEY_Escape)
+		return FALSE;
+	finish(npicks);
+	return TRUE;
+}
+
+static gboolean pick_closed(GtkWidget *window, GdkEvent *e, gpointer data)
+{
+	finish(npicks);
+	return TRUE;
+}
+
+static void build_picks(const char *title, int n, char **items)
+{
+	GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL), *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	npicks = n;
+	gtk_window_set_title(GTK_WINDOW(window), title);
+	gtk_window_set_resizable(GTK_WINDOW(window), FALSE);
+	gtk_window_set_type_hint(GTK_WINDOW(window), GDK_WINDOW_TYPE_HINT_DIALOG);
+	gtk_style_context_add_class(gtk_widget_get_style_context(row), "vd-picks"); /* gtk.css has the classes */
+	for (int i = 0; i < n; i++) {
+		const char *colon = strchr(items[i], ':');
+		char *name = colon ? g_strndup(items[i], colon - items[i]) : g_strdup(items[i]);
+		GtkWidget *b = gtk_button_new(), *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+		GtkWidget *picture = gtk_image_new_from_icon_name(name, GTK_ICON_SIZE_DIALOG), *text = gtk_label_new(colon ? colon + 1 : "");
+		gtk_image_set_pixel_size(GTK_IMAGE(picture), PICK);
+		gtk_box_pack_start(GTK_BOX(column), picture, FALSE, FALSE, 0);
+		gtk_box_pack_start(GTK_BOX(column), text, FALSE, FALSE, 0);
+		gtk_container_add(GTK_CONTAINER(b), column);
+		gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
+		gtk_style_context_add_class(gtk_widget_get_style_context(b), "vd-pick");
+		gtk_widget_set_size_request(b, 112, -1);
+		g_signal_connect(b, "clicked", G_CALLBACK(picked), GINT_TO_POINTER(i));
+		gtk_box_pack_start(GTK_BOX(row), b, FALSE, FALSE, 0);
+		g_free(name);
+	}
+	gtk_container_add(GTK_CONTAINER(window), row);
+	g_signal_connect(window, "key-press-event", G_CALLBACK(pick_key), NULL);
+	g_signal_connect(window, "delete-event", G_CALLBACK(pick_closed), NULL);
+	gtk_widget_show_all(window);
+}
+
 /* --- self-check ------------------------------------------------------------------ */
 
 static int self_test(void)
@@ -287,9 +345,16 @@ int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "--test"))
 		return self_test();
+	if (argc > 3 && !strcmp(argv[1], "--pick")) {
+		gtk_init(NULL, NULL);
+		build_picks(argv[2], argc - 3, argv + 3);
+		gtk_main();
+		return answer;
+	}
 	if (!parse(argc, argv, &opt)) {
 		fputs("usage: vola-dialog [--icon NAME] --text HEADING [--detail TEXT] [--button LABEL]...\n"
-			"                   [--entry [TEXT] | --secret] [--doas COMMAND [ARGUMENT]...]\n", stderr);
+			"                   [--entry [TEXT] | --secret] [--doas COMMAND [ARGUMENT]...]\n"
+			"       vola-dialog --pick TITLE ICON:LABEL...\n", stderr);
 		return 2;
 	}
 	gtk_init(NULL, NULL);

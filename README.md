@@ -126,7 +126,7 @@ fingers on the desktop, an on-screen keyboard.
 | Drag a window's edge or corner | Resize |
 | Super and drag with the left button; with the right button | Move the window from anywhere in it; resize it by the nearest corner |
 | Print | Screenshot of the screen to `~/Pictures` and onto the clipboard; a notification names the file |
-| "Screenshot" in the launcher or the grid | Asks: whole screen, a part of it (drag it out; Esc gives up), or the whole screen in 5 seconds |
+| "Screenshot" in the launcher or the grid | A small window with three pictures: Entire Screen, Selection (drag it out; Esc gives up), In 5 Seconds (the entire screen, after you have opened a menu, for example) |
 | Shift+Print | The same for a region that is dragged out (Esc: none) |
 | Volume up, down, mute | `wpctl` on the default sink, 5% steps, capped at 100%; a held key keeps stepping. The volume panel shows the new level for a moment |
 | Microphone mute | `wpctl` on the default source |

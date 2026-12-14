@@ -2,7 +2,8 @@
 # A picture of the screen, or of a part of it that is dragged out with "screenshot region":
 # into ~/Pictures and onto the clipboard, with a notification. Print and Super+Shift+3
 # take the screen, Shift+Print and Super+Shift+4 a region (home/.config/vola/wm.conf).
-# "screenshot menu" asks which: it is the program "Screenshot" of the launcher and the grid.
+# "screenshot menu" asks which, with three pictures: it is the program "Screenshot" of the
+# launcher and the grid.
 # wl-copy keeps a small process until something else is copied: the clipboard of Wayland
 # lives in the program that filled it.
 set -eu
@@ -10,12 +11,14 @@ dir=$HOME/Pictures
 mkdir -p "$dir"
 mode=${1:-}
 if [ "$mode" = menu ]; then
-	mode=$(printf '%s\n' "Whole screen" "Part of the screen" "Whole screen in 5 seconds" |
-		fuzzel --dmenu --hide-prompt --lines 3 --width 26) || exit 0
-	case $mode in
-	Part*) mode=region ;;
-	*seconds) sleep 5 ;;
-	*) sleep 0.3 ;; # the menu is gone from the screen
+	which=0
+	vola-dialog --pick Screenshot vola-shot-screen:"Entire Screen" vola-shot-area:"Selection" \
+		vola-shot-timer:"In 5 Seconds" || which=$?
+	case $which in
+	0) mode='' && sleep 0.3 ;; # the window is gone from the screen
+	1) mode=region ;;
+	2) mode='' && sleep 5 ;;
+	*) exit 0 ;;
 	esac
 fi
 file=$dir/$(date +%Y%m%d-%H%M%S).png
