@@ -1,7 +1,6 @@
-# Base: device manager, seat, runtime directory, session bus, privilege
+# Base: device manager, seat, session bus, privilege
 eudev
 seatd
-mkrundir
 dbus
 doas
 tzdata              # the time zones, for "Time zone" in Settings

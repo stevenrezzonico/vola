@@ -212,6 +212,10 @@ ANSWER=1 PATH="$t/end:$PATH" sh bin/session-end shutdown
 ANSWER=0 PATH="$t/end:$PATH" sh bin/session-end restart
 [ "$(cat "$t/end/ran")" = reboot ] || fail "session-end restart should run doas reboot"
 
+# .profile: a private runtime directory, the same one at the next login.
+(unset XDG_RUNTIME_DIR; . home/.profile; r=${XDG_RUNTIME_DIR:-}; [ -O "$r" ] && [ "$(stat -c %a "$r")" = 700 ] &&
+	unset XDG_RUNTIME_DIR && . home/.profile && [ "$XDG_RUNTIME_DIR" = "$r" ]) </dev/null >/dev/null || fail ".profile: runtime directory"
+
 # autologin on a copy of an inittab: on (twice), off; the other lines and one backup stay.
 d=$t/autologin; mkdir "$d"
 printf 'tty1::respawn:/sbin/getty 38400 tty1\ntty2::respawn:/sbin/getty 38400 tty2\n' >"$d/inittab"

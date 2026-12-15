@@ -1,7 +1,16 @@
 # Vola session start. No display manager, no elogind.
 
-# mkrundir creates a private runtime directory and prints its path.
-[ -n "${XDG_RUNTIME_DIR:-}" ] || { XDG_RUNTIME_DIR=$(mkrundir) && export XDG_RUNTIME_DIR; }
+# A private runtime directory, the same one at every login of this user. /tmp is open to
+# everybody, so a directory that is not ours alone is not used.
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+	_run=/tmp/rundir.$(id -u)
+	[ -d "$_run" ] || mkdir -m 700 "$_run"
+	if [ -d "$_run" ] && [ ! -L "$_run" ] && [ -O "$_run" ] && [ "$(stat -c %a "$_run")" = 700 ]; then
+		export XDG_RUNTIME_DIR="$_run"
+	else
+		echo "$_run is not a private directory of yours: the desktop does not start." >&2
+	fi
+fi
 
 # "Time zone" in Settings: a zone's name such as Europe/Zurich. Without the file the
 # system's zone holds (setup-timezone).
@@ -10,7 +19,7 @@ case $_tz in '' | /* | *..* | *[!A-Za-z0-9_+/-]*) ;; *) export TZ="$_tz" ;; esac
 
 # tty1 only: other ttys stay plain shells, which is also the way out of a broken session.
 # Without the compositor (uninstall.sh was run) tty1 is a plain shell too.
-if [ "$(tty)" = /dev/tty1 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && command -v vola-wm >/dev/null; then
+if [ "$(tty)" = /dev/tty1 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v vola-wm >/dev/null; then
 	# The keyboard layout and what GTK must not start. vola-wm runs autostart when it is
 	# up and shutdown when it ends.
 	set -a

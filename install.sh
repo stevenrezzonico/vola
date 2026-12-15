@@ -256,10 +256,12 @@ for svc in seatd iwd; do
 	place "$conf" "$(stat -c %a "$conf")"
 done
 # Keep the gettys on tty1 (the session) and tty2 (the way out of a broken session).
+# tty0 is the console in front: a getty there (setup-alpine left one on aarch64) takes the
+# keys from the one on tty1.
 # A serial getty stays only where the kernel command line names that port as a console:
 # setup-alpine put three on a laptop that has no serial plug.
 serial=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^console=\(ttyS[0-9]*\).*/\1/p' | tr '\n' '|')
-sed 's/^tty[3-6]::respawn:/#&/' /etc/inittab |
+sed 's/^tty[03-6]::respawn:/#&/' /etc/inittab |
 	awk -F: -v keep="|$serial" '/^ttyS[0-9]+::respawn:/ && !index(keep, "|" $1 "|") { $0 = "#" $0 } { print }' >"$tmp"
 if ! cmp -s "$tmp" /etc/inittab; then
 	place /etc/inittab "$(stat -c %a /etc/inittab)"

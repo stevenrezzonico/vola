@@ -29,7 +29,7 @@ grim /tmp/demo.png
 pkill -x vola-wm
 EOF
 
-XDG_RUNTIME_DIR=$(mkrundir)
+XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_RUNTIME_DIR
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
 	dbus-run-session vola-wm -s 'sh /tmp/demo-inner.sh' >/tmp/demo-wm.log 2>&1 || true
