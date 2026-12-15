@@ -504,6 +504,8 @@ static void load_font(int scale)
 	font_scale = scale;
 }
 
+static bool own_title(struct view *v);
+
 /* The title bar as a picture: the surface colour with a border line, round top corners
  * unless the window fills the screen, three dots at the left, the title in the middle. */
 static void draw_title(struct view *v)
@@ -549,6 +551,8 @@ static void draw_title(struct view *v)
 		}
 	}
 	const char *title = v->toplevel->title ? v->toplevel->title : "";
+	if (own_title(v))
+		title = "";
 	int side = (8 + 3 * BUTTON + 8) * s, room = w - 2 * side, tw = text_width(title);
 	if (room > 0) {
 		pixman_image_t *img = pixman_image_create_bits_no_clear(PIXMAN_a8r8g8b8, w, h, p->data, w * 4);
@@ -697,6 +701,17 @@ static void menu_publish(void)
 	strcpy(last, now);
 }
 
+/* The window of Files that shows a folder has the folder's name in its toolbar, as the Finder
+ * has, so its title bar stays empty. It is the one window that names this menu. */
+static bool own_title(struct view *v)
+{
+	struct appmenu *m;
+	wl_list_for_each(m, &appmenus, link)
+		if (m->surface == v->toplevel->base->surface && !strcmp(m->path, "/vola/files/menu"))
+			return true;
+	return false;
+}
+
 static void appmenu_set_address(struct wl_client *c, struct wl_resource *r, const char *service, const char *path)
 {
 	struct appmenu *m = wl_resource_get_user_data(r);
@@ -705,6 +720,10 @@ static void appmenu_set_address(struct wl_client *c, struct wl_resource *r, cons
 		service = path = "";
 	snprintf(m->service, sizeof m->service, "%s", service);
 	snprintf(m->path, sizeof m->path, "%s", path);
+	struct view *v;
+	wl_list_for_each(v, &views, link)
+		if (v->mapped && !v->minimized && v->toplevel->base->surface == m->surface)
+			view_decorate(v, true); /* the title bar again: see own_title */
 	menu_publish();
 }
 static void appmenu_release(struct wl_client *c, struct wl_resource *r)

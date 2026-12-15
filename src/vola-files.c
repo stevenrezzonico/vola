@@ -30,10 +30,11 @@
 
 #include "appmenu.h"
 
-enum { COL_ICON, COL_NAME, COL_FILE, COL_DIR, COL_KEY, COL_SMALL, COL_SIZE, COL_TIME, COL_KIND, NCOLS };
+enum { COL_ICON, COL_NAME, COL_FILE, COL_DIR, COL_KEY, COL_SMALL, COL_SIZE, COL_TIME, COL_KIND, COL_LABEL, NCOLS };
 enum { ICON_PX = 64, SMALL_PX = 20 }; /* in the icon view, in the list */
+enum { LABEL_W = 100 }; /* the room for a name under its icon; columns are 30 pixels more apart */
 
-static GtkWidget *window, *view, *list, *views, *side, *pathbar, *status, *search, *back_button, *forward_button;
+static GtkWidget *window, *view, *list, *views, *side, *pathbar, *status, *search, *back_button, *forward_button, *heading;
 static gboolean as_list; /* the list is in use, not the icons; kept in ~/.config/vola/filesview */
 static GtkListStore *store;
 static GtkTreeModel *shown; /* store, filtered by the search field */
@@ -263,6 +264,50 @@ static GIcon *icon_of(GFileInfo *info, gboolean folder)
 }
 
 /* The view in use: the icons or the list. Both show the same rows. */
+/* For a name under an icon: a word broken at the line's end gets no hyphen, which is not in the name. */
+static PangoAttrList *plain_breaks(void)
+{
+	PangoAttrList *list = pango_attr_list_new();
+	pango_attr_list_insert(list, pango_attr_insert_hyphens_new(FALSE));
+	return list;
+}
+
+/* A name as the icon view shows it: two lines at most, with the middle left out. */
+static char *two_lines(const char *name)
+{
+	static PangoLayout *l;
+	if (!l) {
+		l = gtk_widget_create_pango_layout(view, NULL);
+		pango_layout_set_width(l, LABEL_W * PANGO_SCALE);
+		pango_layout_set_wrap(l, PANGO_WRAP_WORD_CHAR);
+		PangoAttrList *attrs = plain_breaks();
+		pango_layout_set_attributes(l, attrs);
+		pango_attr_list_unref(attrs);
+	}
+	pango_layout_set_text(l, name, -1);
+	if (pango_layout_get_line_count(l) <= 2)
+		return g_strdup(name);
+	glong n = g_utf8_strlen(name, -1), lo = 0, hi = n - 1;
+	char *best = NULL;
+	while (lo <= hi) { /* the most characters that still fit */
+		glong keep = (lo + hi) / 2, head = (keep + 1) / 2;
+		char *a = g_utf8_substring(name, 0, head), *b = g_utf8_substring(name, n - (keep - head), n);
+		char *cut = g_strconcat(a, "\u2026", b, NULL);
+		g_free(a);
+		g_free(b);
+		pango_layout_set_text(l, cut, -1);
+		if (pango_layout_get_line_count(l) <= 2) {
+			g_free(best);
+			best = cut;
+			lo = keep + 1;
+		} else {
+			g_free(cut);
+			hi = keep - 1;
+		}
+	}
+	return best ? best : g_strdup(name);
+}
+
 static GtkWidget *current(void) { return as_list ? list : view; }
 /* The chosen rows as paths in "shown"; free with g_list_free_full(, (GDestroyNotify)gtk_tree_path_free). */
 static GList *selected(void)
@@ -409,11 +454,13 @@ static void files_ready(GObject *source, GAsyncResult *result, gpointer data)
 			if (!k && thumbs && g_hash_table_size(kept) + thumbs->len < THUMBS_MAX)
 				g_ptr_array_add(thumbs, g_object_ref(f));
 		}
-		gtk_list_store_insert_with_values(store, NULL, -1, COL_ICON, k ? k->big : icon_named(icon, ICON_PX),
+		char *label = two_lines(g_file_info_get_display_name(info));
+		gtk_list_store_insert_with_values(store, NULL, -1, COL_LABEL, label, COL_ICON, k ? k->big : icon_named(icon, ICON_PX),
 			COL_SMALL, k ? k->small : icon_named(icon, SMALL_PX),
 			COL_NAME, g_file_info_get_display_name(info), COL_FILE, f, COL_DIR, folder, COL_KEY, key,
 			COL_SIZE, folder ? (guint64)0 : (guint64)g_file_info_get_size(info),
 			COL_TIME, time, COL_KIND, kind, -1);
+		g_free(label);
 		if (when)
 			g_date_time_unref(when);
 		g_object_unref(icon);
@@ -539,6 +586,7 @@ static void go(GFile *to, gboolean remember)
 	char *name = g_file_get_basename(dir), *path = g_file_get_path(dir);
 	const char *shown_name = g_file_equal(dir, trash) ? "Trash" : g_file_equal(dir, home) ? "Home" : !strcmp(name, "/") ? "Computer" : name;
 	gtk_window_set_title(GTK_WINDOW(window), shown_name);
+	gtk_label_set_text(GTK_LABEL(heading), shown_name);
 	gtk_widget_set_tooltip_text(pathbar, path);
 	crumbs();
 	gtk_widget_set_sensitive(back_button, back != NULL);
@@ -1790,7 +1838,9 @@ static void on_eject(GtkButton *button, gpointer row)
 static void place_add(const char *label, const char *icon, GFile *f, gboolean eject)
 {
 	GtkWidget *row = gtk_list_box_row_new(), *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	gtk_box_pack_start(GTK_BOX(box), gtk_image_new_from_icon_name(icon, GTK_ICON_SIZE_MENU), FALSE, FALSE, 0);
+	GtkWidget *image = gtk_image_new_from_icon_name(icon, GTK_ICON_SIZE_MENU);
+	gtk_image_set_pixel_size(GTK_IMAGE(image), 18);
+	gtk_box_pack_start(GTK_BOX(box), image, FALSE, FALSE, 0);
 	GtkWidget *text = gtk_label_new(label);
 	gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
 	gtk_label_set_xalign(GTK_LABEL(text), 0);
@@ -1870,20 +1920,79 @@ static GtkWidget *tool_button(const char *icon, const char *tip, void (*run)(voi
 	return b;
 }
 
+/* Buttons that belong together, in one round shape. */
+static GtkWidget *capsule(GtkWidget *a, GtkWidget *b)
+{
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_style_context_add_class(gtk_widget_get_style_context(box), "vf-group");
+	gtk_container_add(GTK_CONTAINER(box), a);
+	if (b)
+		gtk_container_add(GTK_CONTAINER(box), b);
+	return box;
+}
+
+/* The icon view's two cells. A selected file has a grey square behind its picture and the
+ * accent colour behind its name only, as in the Finder. */
+typedef GtkCellRendererPixbuf VfIcon;
+typedef GtkCellRendererPixbufClass VfIconClass;
+typedef GtkCellRendererText VfName;
+typedef GtkCellRendererTextClass VfNameClass;
+G_DEFINE_TYPE(VfIcon, vf_icon, GTK_TYPE_CELL_RENDERER_PIXBUF)
+G_DEFINE_TYPE(VfName, vf_name, GTK_TYPE_CELL_RENDERER_TEXT)
+
+static void behind(cairo_t *cr, GtkWidget *w, const char *colour, double alpha, double x, double y, double wd, double h, double r)
+{
+	GdkRGBA c;
+	if (!gtk_style_context_lookup_color(gtk_widget_get_style_context(w), colour, &c))
+		return;
+	c.alpha = alpha;
+	cairo_new_sub_path(cr);
+	cairo_arc(cr, x + wd - r, y + r, r, -G_PI / 2, 0);
+	cairo_arc(cr, x + wd - r, y + h - r, r, 0, G_PI / 2);
+	cairo_arc(cr, x + r, y + h - r, r, G_PI / 2, G_PI);
+	cairo_arc(cr, x + r, y + r, r, G_PI, 3 * G_PI / 2);
+	cairo_close_path(cr);
+	gdk_cairo_set_source_rgba(cr, &c);
+	cairo_fill(cr);
+}
+static void vf_icon_render(GtkCellRenderer *r, cairo_t *cr, GtkWidget *w, const GdkRectangle *bg, const GdkRectangle *cell, GtkCellRendererState flags)
+{
+	int side = ICON_PX + 8;
+	if (flags & GTK_CELL_RENDERER_SELECTED)
+		behind(cr, w, "theme_fg_color", 0.1, cell->x + (cell->width - side) / 2.0, cell->y + (cell->height - side) / 2.0, side, side, 8);
+	GTK_CELL_RENDERER_CLASS(vf_icon_parent_class)->render(r, cr, w, bg, cell, flags & ~GTK_CELL_RENDERER_SELECTED);
+}
+static void vf_name_render(GtkCellRenderer *r, cairo_t *cr, GtkWidget *w, const GdkRectangle *bg, const GdkRectangle *cell, GtkCellRendererState flags)
+{
+	GdkRectangle a;
+	if (flags & GTK_CELL_RENDERER_SELECTED) {
+		gtk_cell_renderer_get_aligned_area(r, w, flags, cell, &a);
+		behind(cr, w, "theme_selected_bg_color", 1, a.x - 1, a.y, a.width + 2, a.height, 5);
+	}
+	GTK_CELL_RENDERER_CLASS(vf_name_parent_class)->render(r, cr, w, bg, cell, flags);
+}
+static void vf_icon_class_init(VfIconClass *c) { GTK_CELL_RENDERER_CLASS(c)->render = vf_icon_render; }
+static void vf_name_class_init(VfNameClass *c) { GTK_CELL_RENDERER_CLASS(c)->render = vf_name_render; }
+static void vf_icon_init(VfIcon *r) {}
+static void vf_name_init(VfName *r) {}
+
 static const char CSS[] =
 	".vf-toolbar { padding: 7px 10px; border-bottom: 1px solid @borders; }"
 	".vf-toolbar button { border: none; background: none; box-shadow: none; padding: 5px 9px; border-radius: 7px; }"
 	".vf-toolbar button:hover { background: alpha(@theme_fg_color, 0.09); }"
 	".vf-toolbar button:disabled { opacity: 0.35; }"
+	".vf-group { background: alpha(@theme_fg_color, 0.06); border-radius: 999px; padding: 0 2px; }"
+	".vf-group button { border-radius: 999px; }"
+	".vf-toolbar entry { border-radius: 999px; }"
+	".vf-heading { font-weight: bold; font-size: larger; padding: 0 8px; }"
 	".vf-side, .vf-side list { background: shade(@theme_bg_color, 0.965); }"
-	".vf-side row { padding: 5px 8px; margin: 1px 8px; border-radius: 7px; }"
+	".vf-side row { padding: 6px 8px; margin: 0 8px; border-radius: 8px; font-weight: 500; }"
 	".vf-side row:selected { background: alpha(@theme_fg_color, 0.11); color: @theme_fg_color; }"
 	".vf-side row image { color: @theme_selected_bg_color; -gtk-icon-style: symbolic; }"
 	".vf-side row.vf-head { font-size: smaller; font-weight: bold; opacity: 0.5; padding: 12px 8px 3px 8px; }"
 	".vf-side row.vf-head:hover { background: none; }"
 	".vf-side row:focus { outline: none; }"
-	".vf-view { padding: 10px; }"
-	".vf-view:selected { border-radius: 8px; background-color: alpha(@theme_selected_bg_color, 0.22); color: @theme_fg_color; }"
+	".vf-view:selected { background-color: transparent; color: @theme_selected_fg_color; }"
 	".vf-list { padding: 0 6px; outline-width: 0; }"
 	".vf-facts { padding: 16px 20px; }"
 	".vf-list:selected { background-color: alpha(@theme_selected_bg_color, 0.22); color: @theme_fg_color; }"
@@ -1909,7 +2018,7 @@ static void build(void)
 	g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
 	g_signal_connect(window, "key-press-event", G_CALLBACK(on_key), NULL);
 
-	GtkWidget *rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+	GtkWidget *rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
 	gtk_style_context_add_class(gtk_widget_get_style_context(bar), "vf-toolbar");
 	back_button = tool_button("go-previous-symbolic", "Back", cmd_back);
 	forward_button = tool_button("go-next-symbolic", "Forward", cmd_forward);
@@ -1917,12 +2026,16 @@ static void build(void)
 	gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Search");
 	gtk_entry_set_width_chars(GTK_ENTRY(search), 18);
 	g_signal_connect(search, "search-changed", G_CALLBACK(on_search), NULL);
-	gtk_box_pack_start(GTK_BOX(bar), back_button, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(bar), forward_button, FALSE, FALSE, 0);
+	heading = gtk_label_new(""); /* the folder's name: vola-wm leaves it out of this window's title bar */
+	gtk_label_set_xalign(GTK_LABEL(heading), 0);
+	gtk_label_set_ellipsize(GTK_LABEL(heading), PANGO_ELLIPSIZE_END);
+	gtk_style_context_add_class(gtk_widget_get_style_context(heading), "vf-heading");
+	gtk_box_pack_start(GTK_BOX(bar), capsule(back_button, forward_button), FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(bar), heading, TRUE, TRUE, 0);
 	gtk_box_pack_end(GTK_BOX(bar), search, FALSE, FALSE, 0);
-	gtk_box_pack_end(GTK_BOX(bar), tool_button("folder-new-symbolic", "New Folder", cmd_new_folder), FALSE, FALSE, 6);
-	gtk_box_pack_end(GTK_BOX(bar), tool_button("view-list-symbolic", "As a list", cmd_list), FALSE, FALSE, 0);
-	gtk_box_pack_end(GTK_BOX(bar), tool_button("view-grid-symbolic", "As icons", cmd_icons), FALSE, FALSE, 0);
+	gtk_box_pack_end(GTK_BOX(bar), capsule(tool_button("folder-new-symbolic", "New Folder", cmd_new_folder), NULL), FALSE, FALSE, 0);
+	gtk_box_pack_end(GTK_BOX(bar), capsule(tool_button("view-grid-symbolic", "As icons", cmd_icons),
+		tool_button("view-list-symbolic", "As a list", cmd_list)), FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(rows), bar, FALSE, FALSE, 0);
 
 	GtkWidget *columns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
@@ -1937,7 +2050,7 @@ static void build(void)
 	gtk_box_pack_start(GTK_BOX(columns), gtk_separator_new(GTK_ORIENTATION_VERTICAL), FALSE, FALSE, 0);
 
 	store = gtk_list_store_new(NCOLS, GDK_TYPE_PIXBUF, G_TYPE_STRING, G_TYPE_FILE, G_TYPE_BOOLEAN, G_TYPE_STRING,
-		GDK_TYPE_PIXBUF, G_TYPE_UINT64, G_TYPE_INT64, G_TYPE_STRING);
+		GDK_TYPE_PIXBUF, G_TYPE_UINT64, G_TYPE_INT64, G_TYPE_STRING, G_TYPE_STRING);
 	static const int sorts[] = {COL_NAME, COL_SIZE, COL_TIME, COL_KIND};
 	for (gsize i = 0; i < G_N_ELEMENTS(sorts); i++)
 		gtk_tree_sortable_set_sort_func(GTK_TREE_SORTABLE(store), sorts[i], by_column, GINT_TO_POINTER(sorts[i]), NULL);
@@ -1946,11 +2059,20 @@ static void build(void)
 	gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(shown), matches, NULL, NULL);
 	view = gtk_icon_view_new_with_model(shown);
 	gtk_style_context_add_class(gtk_widget_get_style_context(view), "vf-view");
-	gtk_icon_view_set_pixbuf_column(GTK_ICON_VIEW(view), COL_ICON);
-	gtk_icon_view_set_text_column(GTK_ICON_VIEW(view), COL_NAME);
+	GtkCellRenderer *picture = g_object_new(vf_icon_get_type(), "ypad", 4, NULL);
+	GtkCellRenderer *name = g_object_new(vf_name_get_type(), "wrap-mode", PANGO_WRAP_WORD_CHAR, "wrap-width", LABEL_W,
+		"alignment", PANGO_ALIGN_CENTER, "xalign", 0.5, "yalign", 0.0, "xpad", 4, NULL);
+	PangoAttrList *attrs = plain_breaks();
+	g_object_set(name, "attributes", attrs, NULL);
+	pango_attr_list_unref(attrs);
+	gtk_cell_renderer_set_fixed_size(name, LABEL_W + 8, -1); /* else a folder of short names has narrow columns */
+	gtk_cell_layout_pack_start(GTK_CELL_LAYOUT(view), picture, FALSE);
+	gtk_cell_layout_add_attribute(GTK_CELL_LAYOUT(view), picture, "pixbuf", COL_ICON);
+	gtk_cell_layout_pack_start(GTK_CELL_LAYOUT(view), name, FALSE);
+	gtk_cell_layout_add_attribute(GTK_CELL_LAYOUT(view), name, "text", COL_LABEL);
 	gtk_icon_view_set_selection_mode(GTK_ICON_VIEW(view), GTK_SELECTION_MULTIPLE);
-	gtk_icon_view_set_item_width(GTK_ICON_VIEW(view), 104);
-	gtk_icon_view_set_row_spacing(GTK_ICON_VIEW(view), 10);
+	gtk_icon_view_set_margin(GTK_ICON_VIEW(view), 14);
+	gtk_icon_view_set_row_spacing(GTK_ICON_VIEW(view), 14);
 	gtk_icon_view_set_column_spacing(GTK_ICON_VIEW(view), 10);
 	g_signal_connect(view, "item-activated", G_CALLBACK(on_activated), NULL);
 	g_signal_connect(view, "button-press-event", G_CALLBACK(on_button), NULL);
