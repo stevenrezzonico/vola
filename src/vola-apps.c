@@ -1,5 +1,5 @@
 /*
- * vola-apps: every application as a grid of icons over the whole screen.
+ * vola-apps: every application as a grid of icons, in a panel in the middle of the screen.
  *
  * Runs only while it is open: the launcher button of the bar starts it, and it ends
  * with a click, Enter or Esc. So it may link librsvg, cairo and pango, which the bar
@@ -12,8 +12,8 @@
  * --icons prints, for each entry, the icon file that would be drawn.
  * --dock is for the dock (src/vola-bar.c), which must not link librsvg: for each application
  * id it prints the id, the name, the command and a PNG of the icon, with tabs between.
- * Mouse: click an icon to start it, click elsewhere to close, wheel for the next page.
- * Keys: arrows, Page Up, Page Down, Enter, Esc.
+ * Mouse: click an icon to start it, a group's name to see only that group, outside the panel to
+ * close; the wheel scrolls. Keys: arrows, Page Up, Page Down, Enter, Esc; any other key searches.
  */
 #define _GNU_SOURCE
 #include <assert.h>
@@ -38,7 +38,14 @@
 #include "vola.h"
 
 /* Logical pixels; the output scale is applied when drawing. */
-enum { CELL_W = 136, CELL_H = 128, ICON = 72, EDGE = 48, FIELD_W = 260, FIELD_H = 30, FIELD_Y = 12, MAX_COLS = 8, MAX_ROWS = 5, MAX_THEMES = 8 };
+/* HEAD: the search line and the groups, above the grid. PEEK: how much of the next row shows
+ * when there is more to scroll to. */
+enum { CELL_W = 104, CELL_H = 104, ICON = 56, EDGE = 40, PAD = 18, HEAD = 112, PEEK = 36, CHIP_Y = 62, CHIP_H = 28,
+	MAX_COLS = 7, MAX_ROWS = 4, MAX_THEMES = 8 };
+
+/* The groups of app-menu, in the order they are shown. */
+static const char *const groups[] = {"Productivity", "Utilities", "Developer Tools", "Internet", "Entertainment", "Games", "Creativity"};
+enum { NGROUPS = sizeof groups / sizeof groups[0] };
 
 struct rgb { double r, g, b; };
 
@@ -52,6 +59,7 @@ struct app {
 	cairo_surface_t *picture; /* drawn once per scale; NULL with tried set: a letter instead */
 	bool tried, hit; /* hit: the name holds what was typed */
 	int order; /* the place in the full list */
+	int group; /* an index into groups[], or -1 */
 };
 
 struct buffer {
@@ -85,10 +93,11 @@ static struct buffer buffers[2];
 
 static int width, height; /* logical; 0 until the compositor has configured the surface */
 static int scale = 1;
-static int cols, rows, grid_x, grid_y; /* set by layout() */
-static int page, selected = -1;
-static double pointer_x = -1, pointer_y = -1, wheel;
-static uint32_t wheel_time;
+static int cols, rows, grid_x, grid_y, panel_x, panel_y, panel_w, panel_h, view_h; /* set by layout() */
+static int scroll, selected = -1; /* scroll: how far down the grid is, in pixels */
+static int group = -1; /* the group shown alone, or -1 */
+static double chip_x[NGROUPS], chip_w[NGROUPS]; /* where draw() put each group's name; no width: not shown */
+static double pointer_x = -1, pointer_y = -1;
 static bool pressed, dirty = true;
 
 static void strip_codes(char *exec);
@@ -101,7 +110,7 @@ static void die(const char *what)
 
 /* --- entries --------------------------------------------------------------- */
 
-/* One line of "app-menu --list": name, command, icon name, with tabs between. */
+/* One line of "app-menu --list": name, command, icon name, group, with tabs between. */
 static bool parse_line(char *line, struct app *a)
 {
 	line[strcspn(line, "\n")] = 0;
@@ -114,7 +123,13 @@ static bool parse_line(char *line, struct app *a)
 		*icon++ = 0;
 	if (!cmd[0])
 		return false;
-	*a = (struct app){.name = strdup(line), .cmd = strdup(cmd), .icon = strdup(icon ? icon : "")};
+	char *named = icon ? strchr(icon, '\t') : NULL;
+	if (named)
+		*named++ = 0;
+	*a = (struct app){.name = strdup(line), .cmd = strdup(cmd), .icon = strdup(icon ? icon : ""), .group = -1};
+	for (int g = 0; named && g < NGROUPS; g++)
+		if (!strcmp(named, groups[g]))
+			a->group = g;
 	return true;
 }
 
@@ -153,15 +168,16 @@ static int by_hit(const void *a, const void *b)
 	return x->hit != y->hit ? y->hit - x->hit : x->order - y->order;
 }
 
-/* Show only the entries whose name holds the query: they move to the front of apps[], in
- * their old order. With a query the first one is selected, so Enter starts it. */
+/* Show only the entries whose name holds the query, of the chosen group if there is one: they
+ * move to the front of apps[], in their old order. With a query the first one is selected, so
+ * Enter starts it. */
 static void search(void)
 {
 	napps = 0;
 	for (int i = 0; i < nall; i++)
-		napps += apps[i].hit = matches(apps[i].name, query);
+		napps += apps[i].hit = (group < 0 || apps[i].group == group) && matches(apps[i].name, query);
 	qsort(apps, (size_t)nall, sizeof *apps, by_hit);
-	page = 0;
+	scroll = 0;
 	selected = query[0] && napps ? 0 : -1;
 	dirty = true;
 }
@@ -315,36 +331,51 @@ static cairo_surface_t *grid_icon(const char *icon, int px)
 
 /* --- layout ---------------------------------------------------------------- */
 
-/* The grid for the surface's size: as many columns and rows as fit, centred. Every page
- * uses the same place, so the icons do not jump when the page changes. */
+/* The panel for the surface's size, in the middle: as many columns as fit, and as high as all
+ * entries need, up to MAX_ROWS rows and a part of the next. Its place is for all entries, so
+ * it does not jump during a search. */
 static void layout(void)
 {
-	cols = (width - 2 * EDGE) / CELL_W;
+	cols = (width - 2 * EDGE - 2 * PAD) / CELL_W;
 	cols = cols < 1 ? 1 : cols > MAX_COLS ? MAX_COLS : cols;
-	rows = (height - 2 * EDGE) / CELL_H;
+	rows = (height - 2 * EDGE - HEAD - PAD) / CELL_H;
 	rows = rows < 1 ? 1 : rows > MAX_ROWS ? MAX_ROWS : rows;
-	/* The place of the grid is for all entries: it stays where it is during a search. */
-	int used_cols = nall < cols ? nall : cols;
-	int used_rows = (nall + cols - 1) / cols;
-	if (used_rows > rows)
-		used_rows = rows;
-	grid_x = (width - used_cols * CELL_W) / 2;
-	grid_y = (height - used_rows * CELL_H) / 2;
+	int all = (nall + cols - 1) / cols;
+	if (all <= rows)
+		rows = all < 1 ? 1 : all;
+	view_h = rows * CELL_H + (all > rows ? PEEK : 0);
+	panel_w = cols * CELL_W + 2 * PAD;
+	panel_h = HEAD + view_h + (all > rows ? 0 : PAD);
+	panel_x = (width - panel_w) / 2;
+	panel_y = (height - panel_h) / 2;
+	grid_x = panel_x + PAD;
+	grid_y = panel_y + HEAD;
 }
 
-static int pages(void)
+/* How far the grid can go down: the last row then has PAD under it. */
+static int max_scroll(void)
 {
-	return (napps + cols * rows - 1) / (cols * rows);
+	int all = (napps + cols - 1) / cols * CELL_H;
+	return all > view_h ? all + PAD - view_h : 0;
 }
 
 /* The entry drawn at a point of the surface, or -1. */
 static int app_at(double x, double y)
 {
-	if (x < grid_x || y < grid_y)
+	if (x < grid_x || y < grid_y || y >= grid_y + view_h)
 		return -1;
-	int col = (int)(x - grid_x) / CELL_W, row = (int)(y - grid_y) / CELL_H;
-	int i = page * cols * rows + row * cols + col;
-	return col < cols && row < rows && i < napps ? i : -1;
+	int col = (int)(x - grid_x) / CELL_W, row = (int)(y - grid_y + scroll) / CELL_H;
+	int i = row * cols + col;
+	return col < cols && i < napps ? i : -1;
+}
+
+/* The group whose name is at a point, or -1. */
+static int chip_at(double x, double y)
+{
+	for (int g = 0; g < NGROUPS; g++)
+		if (chip_w[g] > 0 && x >= chip_x[g] && x < chip_x[g] + chip_w[g] && y >= panel_y + CHIP_Y && y < panel_y + CHIP_Y + CHIP_H)
+			return g;
+	return -1;
 }
 
 /* --- drawing --------------------------------------------------------------- */
@@ -407,7 +438,7 @@ static void draw_app(cairo_t *cr, PangoLayout *label, PangoLayout *letter, int i
 {
 	struct app *a = &apps[i];
 	if (i == selected) {
-		rounded(cr, x + 6, y + 4, CELL_W - 12, CELL_H - 8, 14);
+		rounded(cr, x + 4, y + 2, CELL_W - 8, CELL_H - 4, 12);
 		cairo_set_source_rgba(cr, cfg.text.r, cfg.text.g, cfg.text.b, 0.12);
 		cairo_fill(cr);
 	}
@@ -415,7 +446,7 @@ static void draw_app(cairo_t *cr, PangoLayout *label, PangoLayout *letter, int i
 		a->tried = true;
 		a->picture = grid_icon(a->icon, ICON * scale);
 	}
-	int ix = x + (CELL_W - ICON) / 2, iy = y + 14;
+	int ix = x + (CELL_W - ICON) / 2, iy = y + 10;
 	if (a->picture) {
 		cairo_save(cr);
 		cairo_translate(cr, ix, iy);
@@ -427,7 +458,7 @@ static void draw_app(cairo_t *cr, PangoLayout *label, PangoLayout *letter, int i
 		/* No icon file: a tile with the first letter of the name. */
 		char first[8] = "";
 		g_utf8_strncpy(first, a->name, 1);
-		rounded(cr, ix + 4, iy + 4, ICON - 8, ICON - 8, 14);
+		rounded(cr, ix + 3, iy + 3, ICON - 6, ICON - 6, 12);
 		cairo_set_source_rgb(cr, cfg.surface.r, cfg.surface.g, cfg.surface.b);
 		cairo_fill(cr);
 		int h;
@@ -435,7 +466,7 @@ static void draw_app(cairo_t *cr, PangoLayout *label, PangoLayout *letter, int i
 		pango_layout_get_pixel_size(letter, NULL, &h);
 		text(cr, letter, first, ix, iy + (ICON - h) / 2.0, ICON, cfg.muted);
 	}
-	text(cr, label, a->name, x + 8, iy + ICON + 10, CELL_W - 16, cfg.text);
+	text(cr, label, a->name, x + 4, iy + ICON + 7, CELL_W - 8, cfg.text);
 }
 
 static PangoLayout *text_layout(cairo_t *cr, double grow)
@@ -463,34 +494,76 @@ static void draw(void)
 	cairo_surface_t *target = cairo_image_surface_create_for_data(b->data, CAIRO_FORMAT_ARGB32, b->w, b->h, b->w * 4);
 	cairo_t *cr = cairo_create(target);
 	cairo_scale(cr, scale, scale);
-	/* Solid: there is no blur to be had, and windows showing through fight the labels. */
-	cairo_set_source_rgb(cr, cfg.bg.r, cfg.bg.g, cfg.bg.b);
+	/* Only the panel is drawn: the windows stay in sight around it. It is nearly solid: there
+	 * is no blur to be had, and windows showing through fight the labels. */
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0);
 	cairo_paint(cr);
-
-	PangoLayout *label = text_layout(cr, 1), *letter = text_layout(cr, 2.4);
-	int per_page = cols * rows;
-	for (int i = page * per_page; i < napps && i < (page + 1) * per_page; i++) {
-		int n = i - page * per_page;
-		draw_app(cr, label, letter, i, grid_x + n % cols * CELL_W, grid_y + n / cols * CELL_H);
-	}
-	/* The search field: what was typed, in the middle as the labels are. */
-	double fx = (width - FIELD_W) / 2.0;
-	int th;
-	rounded(cr, fx, FIELD_Y, FIELD_W, FIELD_H, 8);
-	cairo_set_source_rgba(cr, cfg.text.r, cfg.text.g, cfg.text.b, 0.10);
-	cairo_fill(cr);
-	pango_layout_set_text(label, "Search", -1);
-	pango_layout_get_pixel_size(label, NULL, &th);
-	text(cr, label, query[0] ? query : "Search", fx + 10, FIELD_Y + (FIELD_H - th) / 2.0, FIELD_W - 20, query[0] ? cfg.text : cfg.muted);
-	if (!napps)
-		text(cr, label, "No Results", 0, height / 2.0 - th, width, cfg.muted);
-	/* One dot per page, the current one in the text colour. */
-	for (int p = 0, all = pages(); all > 1 && p < all; p++) {
-		struct rgb c = p == page ? cfg.text : cfg.muted;
-		cairo_arc(cr, width / 2.0 + (p - (all - 1) / 2.0) * 18, height - EDGE / 2.0, 4, 0, 2 * G_PI);
-		cairo_set_source_rgba(cr, c.r, c.g, c.b, p == page ? 1 : 0.5);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	for (int i = 14; i > 0; i--) { /* a soft shadow: rings, each a little darker than the one around it */
+		rounded(cr, panel_x - i, panel_y - i + 6, panel_w + 2 * i, panel_h + 2 * i, 24 + i);
+		cairo_set_source_rgba(cr, 0, 0, 0, 0.014);
 		cairo_fill(cr);
 	}
+	rounded(cr, panel_x, panel_y, panel_w, panel_h, 24);
+	cairo_set_source_rgba(cr, cfg.bg.r, cfg.bg.g, cfg.bg.b, 0.97);
+	cairo_fill_preserve(cr);
+	cairo_set_source_rgba(cr, cfg.text.r, cfg.text.g, cfg.text.b, 0.14);
+	cairo_set_line_width(cr, 1);
+	cairo_stroke_preserve(cr);
+	cairo_clip(cr); /* nothing of the grid outside the round corners */
+
+	PangoLayout *label = text_layout(cr, 1), *letter = text_layout(cr, 2.2), *big = text_layout(cr, 1.7);
+	pango_layout_set_alignment(big, PANGO_ALIGN_LEFT);
+	/* The search line: a magnifying glass, then what was typed. */
+	int tw, th, left = panel_x + PAD + 6;
+	cairo_set_source_rgb(cr, cfg.muted.r, cfg.muted.g, cfg.muted.b);
+	cairo_set_line_width(cr, 2);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_arc(cr, left + 8, panel_y + 33, 7, 0, 2 * G_PI);
+	cairo_move_to(cr, left + 13.5, panel_y + 38.5);
+	cairo_line_to(cr, left + 19, panel_y + 44);
+	cairo_stroke(cr);
+	pango_layout_set_text(big, query[0] ? query : "Applications", -1);
+	pango_layout_set_width(big, -1);
+	pango_layout_get_pixel_size(big, &tw, &th);
+	text(cr, big, query[0] ? query : "Applications", left + 32, panel_y + 36 - th / 2.0, panel_w - 2 * PAD - 44, query[0] ? cfg.text : cfg.muted);
+	if (query[0]) { /* where the next letter goes */
+		cairo_rectangle(cr, left + 32 + tw + 2, panel_y + 36 - th / 2.0 + 2, 1.5, th - 4);
+		cairo_set_source_rgb(cr, cfg.text.r, cfg.text.g, cfg.text.b);
+		cairo_fill(cr);
+	}
+	/* The groups that have an entry: a click shows one alone, a second click all again. */
+	bool used[NGROUPS] = {false};
+	for (int i = 0; i < nall; i++)
+		if (apps[i].group >= 0)
+			used[apps[i].group] = true;
+	double cx = panel_x + PAD;
+	for (int g = 0; g < NGROUPS; g++) {
+		chip_w[g] = 0;
+		if (!used[g])
+			continue;
+		pango_layout_set_text(label, groups[g], -1);
+		pango_layout_set_width(label, -1);
+		pango_layout_get_pixel_size(label, &tw, &th);
+		chip_x[g] = cx, chip_w[g] = tw + 22;
+		rounded(cr, cx, panel_y + CHIP_Y, chip_w[g], CHIP_H, 7);
+		cairo_set_source_rgba(cr, cfg.text.r, cfg.text.g, cfg.text.b, g == group ? 0.26 : 0.09);
+		cairo_fill(cr);
+		text(cr, label, groups[g], cx, panel_y + CHIP_Y + (CHIP_H - th) / 2.0, (int)chip_w[g], g == group ? cfg.text : cfg.muted);
+		cx += chip_w[g] + 10;
+	}
+	cairo_rectangle(cr, panel_x + PAD, grid_y - 9, panel_w - 2 * PAD, 1);
+	cairo_set_source_rgba(cr, cfg.text.r, cfg.text.g, cfg.text.b, 0.12);
+	cairo_fill(cr);
+
+	cairo_rectangle(cr, panel_x, grid_y, panel_w, view_h + PAD);
+	cairo_clip(cr);
+	for (int i = scroll / CELL_H * cols; i < napps && i / cols * CELL_H - scroll < view_h; i++)
+		draw_app(cr, label, letter, i, grid_x + i % cols * CELL_W, grid_y + i / cols * CELL_H - scroll);
+	if (!napps)
+		text(cr, label, "No Results", panel_x, grid_y + view_h / 2.0 - th, panel_w, cfg.muted);
+	g_object_unref(big);
 	g_object_unref(label);
 	g_object_unref(letter);
 	cairo_destroy(cr);
@@ -526,15 +599,14 @@ static void select_app(int i)
 	selected = i;
 }
 
-static void set_page(int p)
+/* Scroll so far that an entry is wholly in sight. */
+static void show(int i)
 {
-	int last = pages() - 1;
-	p = p < 0 ? 0 : p > last ? last : p;
-	if (p == page)
-		return;
-	page = p;
-	dirty = true;
-	selected = app_at(pointer_x, pointer_y);
+	int top = i / cols * CELL_H;
+	if (top < scroll)
+		scroll = top;
+	if (top + CELL_H > scroll + view_h)
+		scroll = top + CELL_H - view_h;
 }
 
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
@@ -573,24 +645,29 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
 	int i = app_at(pointer_x, pointer_y);
 	if (button == BTN_LEFT && i >= 0)
 		launch(i);
-	if (pointer_y < FIELD_Y + FIELD_H && pointer_x >= (width - FIELD_W) / 2.0 && pointer_x < (width + FIELD_W) / 2.0)
-		return; /* the search field: typing goes there anyway */
+	int g = chip_at(pointer_x, pointer_y);
+	if (button == BTN_LEFT && g >= 0) {
+		group = g == group ? -1 : g;
+		search();
+		return;
+	}
+	if (pointer_x >= panel_x && pointer_x < panel_x + panel_w && pointer_y >= panel_y && pointer_y < panel_y + panel_h)
+		return; /* the panel itself: typing goes to the search line anyway */
 	quit();
 }
 
-/* One page per wheel step, and no more than four pages a second from a touchpad. */
+/* The wheel moves the grid; a step of a mouse wheel is a little more than half a row. */
 static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value)
 {
 	if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL)
 		return;
-	wheel += wl_fixed_to_double(value);
-	if (wheel > -10 && wheel < 10)
+	int to = scroll + (int)(wl_fixed_to_double(value) * 4), last = max_scroll();
+	to = to < 0 ? 0 : to > last ? last : to;
+	if (to == scroll)
 		return;
-	if (time - wheel_time >= 250) {
-		set_page(page + (wheel > 0 ? 1 : -1));
-		wheel_time = time;
-	}
-	wheel = 0;
+	scroll = to;
+	selected = app_at(pointer_x, pointer_y);
+	dirty = true;
 }
 
 static void pointer_frame(void *data, struct wl_pointer *p) {}
@@ -680,13 +757,11 @@ static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial, uin
 	}
 	if (!napps)
 		return;
-	int i = selected < 0 ? page * per_page : selected + step;
+	int i = selected < 0 ? scroll / CELL_H * cols : selected + step;
 	i = i < 0 ? 0 : i >= napps ? napps - 1 : i;
 	select_app(i);
-	if (page != i / per_page) {
-		page = i / per_page;
-		dirty = true;
-	}
+	show(i);
+	dirty = true;
 }
 
 static void keyboard_modifiers(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t depressed,
@@ -750,8 +825,8 @@ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *l, uint32_
 	width = (int)w;
 	height = (int)h;
 	layout();
-	if (page >= pages())
-		page = pages() - 1;
+	if (scroll > max_scroll())
+		scroll = max_scroll();
 	dirty = true;
 }
 
@@ -825,23 +900,32 @@ static void self_test(void)
 	char exec[] = "vola-files %U", two[] = "mpv --player-operation-mode=pseudo-gui -- %U", none[] = "foot";
 	strip_codes(exec), strip_codes(two), strip_codes(none);
 	assert(!strcmp(exec, "vola-files") && !strcmp(two, "mpv --player-operation-mode=pseudo-gui --") && !strcmp(none, "foot"));
-	char line[] = "Web & Mail\tweb --new\tfirefox\n", bare[] = "Top\tfoot htop\t\n", bad[] = "Nothing\t\t\n";
+	char line[] = "Web & Mail\tweb --new\tfirefox\tInternet\n", bare[] = "Top\tfoot htop\t\n", bad[] = "Nothing\t\t\n";
 	assert(parse_line(line, &a) && !strcmp(a.name, "Web & Mail") && !strcmp(a.cmd, "web --new") && !strcmp(a.icon, "firefox"));
-	assert(parse_line(bare, &a) && !strcmp(a.cmd, "foot htop") && !a.icon[0]);
+	assert(a.group == 3 && !strcmp(groups[3], "Internet"));
+	assert(parse_line(bare, &a) && !strcmp(a.cmd, "foot htop") && !a.icon[0] && a.group == -1);
 	assert(!parse_line(bad, &a));
 
-	/* 1280 x 800 holds 8 columns and 5 rows; 50 entries make two pages. */
+	/* 1280 x 800: 7 columns, 4 rows and a part of the fifth; 50 entries need 8 rows. */
 	width = 1280, height = 800, napps = nall = 50;
 	layout();
-	assert(cols == 8 && rows == 5 && pages() == 2 && grid_x == 96 && grid_y == 80);
-	assert(app_at(96, 80) == 0 && app_at(96 + CELL_W, 80 + CELL_H) == 9 && app_at(95, 80) == -1);
-	assert(app_at(96 + 8 * CELL_W, 80) == -1);
-	page = 1;
-	assert(app_at(96, 80) == 40 && app_at(96 + CELL_W, 80 + CELL_H) == 49 && app_at(96 + 2 * CELL_W, 80 + CELL_H) == -1);
-	/* Three entries sit in the middle of the screen. */
-	napps = nall = 3, page = 0;
+	assert(cols == 7 && rows == 4 && view_h == 4 * CELL_H + PEEK && panel_w == 764 && panel_h == HEAD + view_h);
+	assert(panel_x == 258 && panel_y == 118 && grid_x == 276 && grid_y == 230 && max_scroll() == 8 * CELL_H + PAD - view_h);
+	assert(app_at(276, 230) == 0 && app_at(276 + CELL_W, 230 + CELL_H) == 8 && app_at(275, 230) == -1);
+	assert(app_at(276 + 7 * CELL_W, 230) == -1 && app_at(276, 230 + view_h) == -1);
+	scroll = CELL_H;
+	assert(app_at(276, 230) == 7);
+	show(49);
+	assert(scroll == max_scroll() - PAD && app_at(276, 230 + view_h - 1) == 49);
+	show(0);
+	assert(scroll == 0);
+	/* Three entries: one row, the panel as wide as before, and nothing to scroll. */
+	napps = nall = 3;
 	layout();
-	assert(grid_x == (1280 - 3 * CELL_W) / 2 && grid_y == (800 - CELL_H) / 2 && pages() == 1);
+	assert(cols == 7 && rows == 1 && panel_w == 764 && panel_h == HEAD + CELL_H + PAD && max_scroll() == 0);
+	chip_x[1] = 300, chip_w[1] = 80;
+	assert(chip_at(300, panel_y + CHIP_Y) == 1 && chip_at(380, panel_y + CHIP_Y) == -1 && chip_at(300, panel_y + CHIP_Y - 1) == -1);
+	chip_w[1] = 0;
 
 	/* An icon comes from the first theme that has it; a theme's parents follow it. */
 	char dir[] = "/tmp/vola-apps-XXXXXX", path[1024], cmd[512];
@@ -862,7 +946,7 @@ static void self_test(void)
 	snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
 	assert(system(cmd) == 0);
 	/* A search keeps the entries that hold the text, in their order, and selects the first. */
-	struct app three[] = {{.name = "Files", .order = 0}, {.name = "Firefox", .order = 1}, {.name = "Été", .order = 2}};
+	struct app three[] = {{.name = "Files", .order = 0, .group = 1}, {.name = "Firefox", .order = 1, .group = 3}, {.name = "Été", .order = 2, .group = -1}};
 	apps = three, nall = 3;
 	strcpy(query, "FI");
 	search();
@@ -876,6 +960,12 @@ static void self_test(void)
 	query[0] = 0;
 	search();
 	assert(napps == 3 && selected == -1 && !strcmp(apps[2].name, "Été"));
+	group = 3; /* one group alone */
+	search();
+	assert(napps == 1 && !strcmp(apps[0].name, "Firefox"));
+	group = -1;
+	search();
+	assert(napps == 3);
 	apps = NULL, napps = nall = 0;
 	struct rgb c = colour("0A84FF");
 	assert(c.r < 0.04 && c.g > 0.51 && c.g < 0.52 && c.b == 1);

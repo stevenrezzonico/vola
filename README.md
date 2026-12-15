@@ -108,7 +108,7 @@ fingers on the desktop, an on-screen keyboard.
 | Keys | Action |
 |---|---|
 | Super+Space | Search: a field in the upper middle of the screen. Type a part of an application's name; arrows or Tab choose, Enter starts, Esc or a click beside it closes. The bar draws it (`vola-bar --show search`) |
-| The first icon of the dock | Every application as a grid of icons over the whole screen. Click one to start it; click beside them or press Esc to close. Type to search by name (Enter starts the first one found, Esc empties the search). Arrows and Enter work too; the wheel or Page Down shows the next page |
+| The first icon of the dock | Every application as a grid of icons in a panel in the middle of the screen. Click one to start it; click beside the panel or press Esc to close. Type to search by name (Enter starts the first one found, Esc empties the search). A click on a group's name (Utilities, Internet and so on) shows that group alone. Arrows and Enter work too; the wheel or Page Down scrolls |
 | Right click on the desktop | As in the Finder: New Folder, Paste, Get Info, Change Wallpaper, Clean Up by Name; on a file, the menu a window of Files has for it. Lock, sleep, restart and the rest are in the Vola menu of the bar |
 | Super+Return | Terminal (foot) |
 | Super+E | Files (`vola-files`) |

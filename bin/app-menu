@@ -1,6 +1,7 @@
 #!/bin/sh
 # Application list for the application grid and the bar's search field (src/vola-apps.c):
-# name, command, icon name, with tabs between.
+# name, command, icon name, group, with tabs between. The group is one of the grid's names
+# for the entry's Categories, or empty.
 # Reads the .desktop files each time, so a new package shows up at once.
 # Runs only while the grid opens. Arguments: directories to read instead of the defaults.
 [ "${1:-}" != --list ] || shift # the only form there is; the grid still names it
@@ -22,13 +23,24 @@ entries() {
 	[ $# -gt 0 ] || return 0
 	# One awk for all the files, not one each: the grid waits for this list.
 	awk '
+	function group(c) {
+		c = ";" c ";"
+		if (c ~ /;Development;/) return "Developer Tools"
+		if (c ~ /;Office;/) return "Productivity"
+		if (c ~ /;(Network|WebBrowser|Email);/) return "Internet"
+		if (c ~ /;Game;/) return "Games"
+		if (c ~ /;(AudioVideo|Audio|Video);/) return "Entertainment"
+		if (c ~ /;Graphics;/) return "Creativity"
+		if (c ~ /;(Utility|System|Settings);/) return "Utilities"
+		return ""
+	}
 	function entry() {
 		if (any && !skip && name != "" && cmd != "") {
 			gsub(/ *%[a-zA-Z]/, "", cmd) # field codes such as %U
 			if (term) cmd = "foot " cmd
-			print name "\t" cmd "\t" icon
+			print name "\t" cmd "\t" icon "\t" group(cats)
 		}
-		name = cmd = icon = ""
+		name = cmd = icon = cats = ""
 		skip = term = main = 0
 		any = 1
 	}
@@ -38,6 +50,7 @@ entries() {
 	/^Name=/ && name == "" { name = substr($0, 6) }
 	/^Exec=/ && cmd == "" { cmd = substr($0, 6) }
 	/^Icon=/ && icon == "" { icon = substr($0, 6) }
+	/^Categories=/ && cats == "" { cats = substr($0, 12) }
 	/^(NoDisplay|Hidden)=true/ { skip = 1 }
 	/^Type=/ && $0 != "Type=Application" { skip = 1 }
 	/^Terminal=true/ { term = 1 }

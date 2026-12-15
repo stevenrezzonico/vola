@@ -134,10 +134,10 @@ printf '[Desktop Entry]\nType=Application\nName=Web & Mail\nExec=web %%U\n' >"$t
 printf '[Desktop Entry]\nType=Application\nName=Top\nExec=htop\nTerminal=true\n' >"$t/apps2/top.desktop"
 printf '[Desktop Entry]\nType=Application\nName=Junk\nExec=junk\n' >"$t/apps2/junk.desktop"
 printf '[Desktop Entry]\nHidden=true\n' >"$t/apps1/junk.desktop"
-# Name, command, icon name; "--list" is an old name for the same.
-printf 'Icon=globe\n' >>"$t/apps2/web.desktop"
+# Name, command, icon name, group; "--list" is an old name for the same.
+printf 'Icon=globe\nCategories=GTK;Network;Email;\n' >>"$t/apps2/web.desktop"
 [ "$(sh bin/app-menu "$t/apps1" "$t/apps2")" = "$(sh bin/app-menu --list "$t/apps1" "$t/apps2")" ] || fail "app-menu without --list"
-[ "$(sh bin/app-menu --list "$t/apps1" "$t/apps2")" = "$(printf 'Top\tfoot htop\t\nWeb & Mail\tweb\tglobe')" ] || fail "app-menu --list"
+[ "$(sh bin/app-menu --list "$t/apps1" "$t/apps2")" = "$(printf 'Top\tfoot htop\t\t\nWeb & Mail\tweb\tglobe\tInternet')" ] || fail "app-menu --list"
 grep -q "^launcher vola-apps\$" "$t/out/.config/vola/bar.conf" || fail "the launcher button should open the grid"
 
 # appimage-sync: an entry per AppImage, made executable; gone when the file is gone;
