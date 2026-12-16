@@ -100,7 +100,10 @@ static struct {
 	uint32_t surface, border, text, muted, close, iconify, max; /* 0xRRGGBB */
 	int radius, gap;
 	double pointer_speed;
-	bool tap, natural, shadows;
+	bool tap, natural, shadows, left_handed, typing;
+	char kb_options[64]; /* xkb options ("ctrl:nocaps"); empty: the environment's */
+	int repeat_delay, repeat_rate; /* a held key: milliseconds, then times a second */
+	char corners[4][256]; /* hot corners: top left, top right, bottom left, bottom right */
 	struct bind binds[MAX_BINDS];
 	int nbinds;
 } cfg;
@@ -296,6 +299,8 @@ static void load_config(void)
 	cfg.surface = 0x2C2C2E, cfg.border = 0x3A3A3C, cfg.text = 0xF5F5F7, cfg.muted = 0x98989D;
 	cfg.close = 0xFF453A, cfg.iconify = 0xFFD60A, cfg.max = 0x32D74B;
 	cfg.radius = 8, cfg.gap = 8, cfg.pointer_speed = 0, cfg.tap = true, cfg.natural = true, cfg.shadows = true;
+	cfg.left_handed = false, cfg.typing = true, cfg.kb_options[0] = 0, cfg.repeat_delay = 600, cfg.repeat_rate = 25;
+	memset(cfg.corners, 0, sizeof cfg.corners);
 	strcpy(cfg.font, "sans");
 	strcpy(cfg.font_size, "11");
 	cfg.menu[0] = 0;
@@ -339,6 +344,22 @@ static void load_config(void)
 			cfg.natural = !strcmp(value, "yes");
 		else if (!strcmp(line, "shadows"))
 			cfg.shadows = !strcmp(value, "yes");
+		else if (!strcmp(line, "left_handed"))
+			cfg.left_handed = !strcmp(value, "yes");
+		else if (!strcmp(line, "typing"))
+			cfg.typing = !strcmp(value, "yes");
+		else if (!strcmp(line, "kb_options") && strcmp(value, "none"))
+			snprintf(cfg.kb_options, sizeof cfg.kb_options, "%s", value);
+		else if (!strcmp(line, "repeat_delay"))
+			cfg.repeat_delay = atoi(value);
+		else if (!strcmp(line, "repeat_rate"))
+			cfg.repeat_rate = atoi(value);
+		else if (!strncmp(line, "corner_", 7) && strcmp(value, "none")) {
+			static const char *const names[] = {"tl", "tr", "bl", "br"};
+			for (int i = 0; i < 4; i++)
+				if (!strcmp(line + 7, names[i]))
+					snprintf(cfg.corners[i], sizeof cfg.corners[i], "%s", value);
+		}
 		else if ((!strcmp(line, "bind") || !strcmp(line, "bindr")) && cfg.nbinds < MAX_BINDS) {
 			char *action = strchr(value, ' ');
 			if (!action)
@@ -357,9 +378,22 @@ static void load_config(void)
 	fclose(f);
 	if (cfg.pointer_speed < -1 || cfg.pointer_speed > 1)
 		cfg.pointer_speed = 0;
+	if (cfg.repeat_delay < 100 || cfg.repeat_delay > 2000)
+		cfg.repeat_delay = 600;
+	if (cfg.repeat_rate < 1 || cfg.repeat_rate > 100)
+		cfg.repeat_rate = 25;
 }
 
-/* Speed for every pointer; tapping and scroll direction for touchpads. */
+/* Which hot corner of the box the point is in: 0 top left, 1 top right, 2 bottom left,
+ * 3 bottom right; -1 none. Two pixels: a tablet or a virtual machine may stop short of the last one. */
+static int corner_at(const struct wlr_box *b, double x, double y)
+{
+	bool left = x < b->x + 2, right = x >= b->x + b->width - 2, top = y < b->y + 2, bottom = y >= b->y + b->height - 2;
+	return top && left ? 0 : top && right ? 1 : bottom && left ? 2 : bottom && right ? 3 : -1;
+}
+
+/* Speed and the side of the buttons for every pointer; tapping, scroll direction and the
+ * rest while keys are typed for touchpads. */
 static void configure_pointer(struct wlr_input_device *device)
 {
 	if (!wlr_input_device_is_libinput(device))
@@ -367,6 +401,10 @@ static void configure_pointer(struct wlr_input_device *device)
 	struct libinput_device *d = wlr_libinput_get_device_handle(device);
 	if (libinput_device_config_accel_is_available(d))
 		libinput_device_config_accel_set_speed(d, cfg.pointer_speed);
+	if (libinput_device_config_left_handed_is_available(d))
+		libinput_device_config_left_handed_set(d, cfg.left_handed);
+	if (libinput_device_config_dwt_is_available(d))
+		libinput_device_config_dwt_set_enabled(d, cfg.typing ? LIBINPUT_CONFIG_DWT_ENABLED : LIBINPUT_CONFIG_DWT_DISABLED);
 	if (libinput_device_config_tap_get_finger_count(d) > 0) {
 		libinput_device_config_tap_set_enabled(d, cfg.tap ? LIBINPUT_CONFIG_TAP_ENABLED : LIBINPUT_CONFIG_TAP_DISABLED);
 		if (libinput_device_config_scroll_has_natural_scroll(d))
@@ -1502,6 +1540,16 @@ static void pointer_moved(uint32_t time)
 {
 	wlr_idle_notifier_v1_notify_activity(idle, seat);
 	wlr_scene_node_set_position(&drag_tree->node, (int)cursor->x, (int)cursor->y);
+	/* A hot corner runs once when the pointer comes into it, not while a button is held. */
+	static int corner = -1;
+	struct wlr_output *under = wlr_output_layout_output_at(layout, cursor->x, cursor->y);
+	struct wlr_box screen = {0};
+	if (under)
+		wlr_output_layout_get_box(layout, under, &screen);
+	int now = under ? corner_at(&screen, cursor->x, cursor->y) : -1;
+	if (now != corner && now >= 0 && cfg.corners[now][0] && !locked && cursor_mode == PASS && seat->pointer_state.button_count == 0)
+		spawn(cfg.corners[now]);
+	corner = now;
 	if (cursor_mode == MOVE && grabbed) {
 		struct view *v = grabbed;
 		if (v->maximized || v->tiled) {
@@ -2026,23 +2074,30 @@ static void pointer_gone(struct wl_listener *listener, void *data)
 	free(listener);
 }
 
+/* The layout comes from XKB_DEFAULT_LAYOUT in the environment; the options (what Caps Lock
+ * does) and the repeat of a held key from wm.conf. */
+static void configure_keyboard(struct wlr_keyboard *keyboard)
+{
+	struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+	struct xkb_rule_names names = {.options = cfg.kb_options[0] ? cfg.kb_options : NULL};
+	struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
+	if (!keymap) {
+		struct xkb_rule_names us = {.layout = "us"};
+		keymap = xkb_keymap_new_from_names(context, &us, XKB_KEYMAP_COMPILE_NO_FLAGS);
+	}
+	wlr_keyboard_set_keymap(keyboard, keymap);
+	xkb_keymap_unref(keymap);
+	xkb_context_unref(context);
+	wlr_keyboard_set_repeat_info(keyboard, cfg.repeat_rate, cfg.repeat_delay);
+}
+
 static void new_input(struct wl_listener *listener, void *data)
 {
 	struct wlr_input_device *device = data;
 	if (device->type == WLR_INPUT_DEVICE_KEYBOARD) {
 		struct keyboard *k = calloc(1, sizeof *k);
 		k->wlr = wlr_keyboard_from_input_device(device);
-		/* The layout comes from XKB_DEFAULT_LAYOUT in the environment. */
-		struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-		struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
-		if (!keymap) {
-			struct xkb_rule_names us = {.layout = "us"};
-			keymap = xkb_keymap_new_from_names(context, &us, XKB_KEYMAP_COMPILE_NO_FLAGS);
-		}
-		wlr_keyboard_set_keymap(k->wlr, keymap);
-		xkb_keymap_unref(keymap);
-		xkb_context_unref(context);
-		wlr_keyboard_set_repeat_info(k->wlr, 25, 600);
+		configure_keyboard(k->wlr);
 		k->modifiers.notify = key_modifiers;
 		wl_signal_add(&k->wlr->events.modifiers, &k->modifiers);
 		k->key.notify = key_press;
@@ -2259,12 +2314,20 @@ static int on_signal(int number, void *data)
 		wl_display_terminate(display);
 		return 0;
 	}
+	char options[sizeof cfg.kb_options];
+	int delay = cfg.repeat_delay, rate = cfg.repeat_rate;
+	strcpy(options, cfg.kb_options);
 	load_config();
 	if (font)
 		fcft_destroy(font);
 	font = NULL;
 	for (int i = 0; i < npointers; i++)
 		configure_pointer(pointers[i]);
+	/* Only at a change: a new keymap forgets which keys are held and that Caps Lock is on. */
+	struct keyboard *k;
+	if (strcmp(options, cfg.kb_options) || delay != cfg.repeat_delay || rate != cfg.repeat_rate)
+		wl_list_for_each(k, &keyboards, link)
+			configure_keyboard(k->wlr);
 	float line[4];
 	colour(cfg.border, line);
 	struct view *v;
@@ -2303,6 +2366,9 @@ int main(int argc, char **argv)
 		uint32_t px = 0;
 		blend(&px, 0x102030, 1);
 		assert(px == 0xff102030);
+		struct wlr_box screen = {.x = 1280, .y = 0, .width = 800, .height = 600};
+		assert(corner_at(&screen, 1280, 0) == 0 && corner_at(&screen, 2079.5, 0.2) == 1 && corner_at(&screen, 1280.9, 599) == 2 &&
+			corner_at(&screen, 2079, 599.9) == 3 && corner_at(&screen, 1500, 0) == -1 && corner_at(&screen, 1282, 2) == -1);
 		assert(bar_cover(50, 0, 100, 8) == 1 && bar_cover(0, 0, 100, 8) <= 0 && bar_cover(0, 0, 100, 0) == 1);
 		return 0;
 	}

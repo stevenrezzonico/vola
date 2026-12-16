@@ -47,10 +47,12 @@ static void vol_closed(void *data, struct zwlr_layer_surface_v1 *l)
 static const struct zwlr_layer_surface_v1_listener vol_listener = {vol_configure, vol_closed};
 
 static void cal_hide(void);
+static void cc_hide(void);
+static bool cc_open(void);
 /* Show it for so many milliseconds more, under the bar's volume icon. */
 static void vol_show(int ms)
 {
-	if (volume < 0 || !bar.out || !bar.width)
+	if (volume < 0 || !bar.out || !bar.width || cc_open()) /* the control centre has the slider too */
 		return;
 	vol.until = now_ms() + ms;
 	vol.dirty = true;
@@ -203,6 +205,7 @@ static void cal_show(void)
 	if (!bar.out || !bar.width)
 		return;
 	vol_hide();
+	cc_hide();
 	cal.until = now_ms() + 2 * VOL_LONG;
 	cal.month = 0;
 	cal.surface = wl_compositor_create_surface(compositor);

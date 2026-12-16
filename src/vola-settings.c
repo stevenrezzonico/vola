@@ -6,17 +6,19 @@
  * and its file in palette.sh.
  *
  *   vola-settings [PAGE]   PAGE: the start of a page's name, as in "vola-settings sound"
+ *   vola-settings --startup   open the applications of "Open at login", then end (autostart)
  *   vola-settings --test   self-check, no window
  */
 #include <ctype.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <gio/gdesktopappinfo.h>
 #include <glib/gstdio.h>
 #include <gtk/gtk.h>
 
 enum kind { CHOICE, FLAG };
-enum apply { THEME, IDLE, NIGHT, NONE };
+enum apply { THEME, NOTIFY, IDLE, NIGHT, NONE };
 
 /* A CHOICE lists "label<TAB>value" lines; def is the value that means "no file".
  * A FLAG is a switch; def is what the file holds when it exists. Most flags are on when
@@ -42,9 +44,18 @@ static const char LOCKS[] = "1 minute\t60\n2 minutes\t120\n5 minutes\t300\n10 mi
 static const char OFFS[] = "30 seconds after the lock\t30\n5 minutes after the lock\t300\n15 minutes after the lock\t900\nNever\tnever";
 static const char LAYOUTS[] = "As installed\tdefault\nEnglish (US)\tus\nEnglish (UK)\tgb\nGerman\tde\nSwiss\tch\nFrench\tfr\n"
 	"Italian\tit\nSpanish\tes\nPortuguese\tpt\nDutch\tnl\nSwedish\tse\nNorwegian\tno\nDanish\tdk\nFinnish\tfi\nPolish\tpl";
+static const char SLEEPS[] = "Never\tnever\n15 minutes without use\t900\n30 minutes without use\t1800\n1 hour without use\t3600";
+static const char WARMTHS[] = "Mild\t5000\nMedium\t4000\nWarm\t3000";
+static const char STAYS[] = "3 seconds\t3\n5 seconds\t5\n10 seconds\t10\nUntil closed\t0";
+static const char DELAYS[] = "Short\t250\nMedium\t400\nLong\t600\nVery long\t900";
+static const char RATES[] = "Slow\t15\nNormal\t25\nFast\t40\nFastest\t60";
+static const char CAPS[] = "Caps Lock\tcaps\nCtrl\tctrl\nEscape\tescape";
+static const char SHOTS[] = "Pictures\tpictures\nPictures, in Screenshots\tscreenshots\nDesktop\tdesktop";
+static const char CORNERS[] = "Nothing\tnone\nApplication grid\tapps\nSearch\tsearch\nLock screen\tlock";
 
 #define MOUSE "Mouse and keyboard"
 #define BAR "Dock and bar"
+#define DESK "Desktop"
 #define LOCK "Lock screen"
 static const struct opt opts[] = {
 	{"Appearance", "Dark mode", "mode", "dark", FLAG, false, NULL, THEME},
@@ -57,22 +68,36 @@ static const struct opt opts[] = {
 	{BAR, "Dock size", "docksize", "48", CHOICE, false, DOCKS, THEME},
 	{BAR, "Dock", "dockhide", "off", CHOICE, false, HIDES, THEME},
 	{"Displays", "Night light", "nightlight", "off", CHOICE, false, NIGHTS, NIGHT}, /* bin/night-light */
+	{"Displays", "Night light warmth", "nightwarmth", "4000", CHOICE, false, WARMTHS, NIGHT},
 	{BAR, "12-hour clock", "clock", "12", FLAG, false, NULL, THEME},
 	{BAR, "Date", "date", "dmy", CHOICE, false, DATES, THEME},
 	{BAR, "Date separator", "datesep", "default", CHOICE, false, SEPS, THEME}, /* the dates made of numbers */
 	{BAR, "Battery percentage in the bar", "batterypercent", "no", FLAG, true, NULL, THEME},
-	{BAR, "Do not disturb", "dnd", "on", FLAG, false, NULL, THEME},
+	{BAR, "Do not disturb", "dnd", "on", FLAG, false, NULL, NOTIFY},
+	{BAR, "Notifications stay for", "notifytime", "5", CHOICE, false, STAYS, NOTIFY},
+	{DESK, "Screenshots go to", "shotdir", "pictures", CHOICE, false, SHOTS, NONE}, /* bin/screenshot */
+	/* The pointer in a corner of the screen runs it (src/vola-wm.c). */
+	{DESK, "Corner, top left", "cornertl", "none", CHOICE, false, CORNERS, THEME},
+	{DESK, "Corner, top right", "cornertr", "none", CHOICE, false, CORNERS, THEME},
+	{DESK, "Corner, bottom left", "cornerbl", "none", CHOICE, false, CORNERS, THEME},
+	{DESK, "Corner, bottom right", "cornerbr", "none", CHOICE, false, CORNERS, THEME},
 	{MOUSE, "Pointer speed", "pointer", "0", CHOICE, false, SPEEDS, THEME},
 	{MOUSE, "Tap to click", "tap", "no", FLAG, true, NULL, THEME},
 	{MOUSE, "Natural scrolling", "natural", "no", FLAG, true, NULL, THEME},
+	{MOUSE, "Left-handed mouse", "lefthanded", "yes", FLAG, false, NULL, THEME},
+	{MOUSE, "Touchpad off while typing", "typing", "no", FLAG, true, NULL, THEME},
 	{MOUSE, "Keyboard layout", "layout", "default", CHOICE, false, LAYOUTS, THEME},
+	{MOUSE, "Caps Lock key", "capslock", "caps", CHOICE, false, CAPS, THEME},
+	{MOUSE, "A held key repeats after", "repeatdelay", "600", CHOICE, false, DELAYS, THEME},
+	{MOUSE, "A held key repeats", "repeatrate", "25", CHOICE, false, RATES, THEME},
 	{LOCK, "Lock after", "lock", "300", CHOICE, false, LOCKS, IDLE},
 	{LOCK, "Screen off", "screenoff", "30", CHOICE, false, OFFS, IDLE},
+	{LOCK, "Sleep", "sleep", "never", CHOICE, false, SLEEPS, IDLE},
 	{"About", "Look for updates at login", "updatecheck", "no", FLAG, true, NULL, NONE}, /* bin/vola-update */
 	/* "unset" is never chosen, so the file always stays: without one user.sh sets Night. */
 	{LOCK, "Picture", "lockimage", "unset", CHOICE, false, NULL, THEME},
 };
-static const char *const pages[] = {"Appearance", BAR, "Displays", LOCK, MOUSE, "Sound", "Network", "About"};
+static const char *const pages[] = {"Appearance", BAR, DESK, "Displays", LOCK, MOUSE, "Sound", "Network", "About"};
 
 /* --- the files ---------------------------------------------------------------- */
 
@@ -159,7 +184,7 @@ static void reload_look(void)
 	g_free(sheet);
 }
 
-static void apply_theme(void);
+static void apply_theme(const char *how);
 static void apply_done(GPid pid, gint status, gpointer data)
 {
 	g_spawn_close_pid(pid);
@@ -167,14 +192,15 @@ static void apply_done(GPid pid, gint status, gpointer data)
 	reload_look();
 	if (apply_again) {
 		apply_again = false;
-		apply_theme();
+		apply_theme("apply");
 	}
 }
 
-/* One "theme-toggle apply" at a time; changes made while it runs get one more run. */
-static void apply_theme(void)
+/* One "theme-toggle apply" at a time; changes made while it runs get one more run.
+ * how: "apply", or "notify" for what only the notifications read: the bar stays. */
+static void apply_theme(const char *how)
 {
-	char *argv[] = {"theme-toggle", "apply", NULL};
+	char *argv[] = {"theme-toggle", (char *)how, NULL};
 	if (applying) {
 		apply_again = true;
 		return;
@@ -200,7 +226,7 @@ static void apply(const struct opt *o)
 	else if (o->apply == NIGHT)
 		run("pkill -x wlsunset; exec night-light >/dev/null 2>&1");
 	else
-		apply_theme();
+		apply_theme(o->apply == NOTIFY ? "notify" : "apply");
 }
 
 /* --- rows ------------------------------------------------------------------------ */
@@ -806,7 +832,7 @@ static void zone_city_changed(GtkComboBox *combo, gpointer data)
 	const char *id = gtk_combo_box_get_active_id(combo);
 	if (id) {
 		set_value("timezone", id, "");
-		apply_theme();
+		apply_theme("apply");
 	}
 }
 
@@ -833,7 +859,7 @@ static void zone_region_changed(GtkComboBox *combo, gpointer data)
 		g_free(dir);
 	} else if (!data) { /* not while the row is made */
 		set_value("timezone", "", "");
-		apply_theme();
+		apply_theme("apply");
 	}
 	gtk_widget_set_sensitive(zone_city, region && region[0]);
 	g_signal_handlers_unblock_by_func(zone_city, zone_city_changed, NULL);
@@ -872,9 +898,183 @@ static void add_zone(GtkWidget *page)
 	g_free(now);
 }
 
+/* --- applications -----------------------------------------------------------------
+ * "Default browser" is GIO's: it writes ~/.config/mimeapps.list. "Open at login" is the
+ * file "startup", one application's id (firefox.desktop) per line; autostart runs
+ * "vola-settings --startup" when the file is there. */
+
+static const char *const WEB[] = {"x-scheme-handler/http", "x-scheme-handler/https", "text/html"};
+
+static void browser_changed(GtkComboBox *combo, gpointer data)
+{
+	const char *id = gtk_combo_box_get_active_id(combo);
+	GList *all = g_app_info_get_all_for_type(WEB[0]);
+	for (GList *l = all; id && l; l = l->next)
+		if (!g_strcmp0(g_app_info_get_id(l->data), id))
+			for (gsize i = 0; i < G_N_ELEMENTS(WEB); i++)
+				g_app_info_set_as_default_for_type(l->data, WEB[i], NULL);
+	g_list_free_full(all, g_object_unref);
+}
+
+static void add_browser(GtkWidget *page)
+{
+	GList *all = g_app_info_get_all_for_type(WEB[0]);
+	GAppInfo *now = g_app_info_get_default_for_type(WEB[0], FALSE);
+	if (all) { /* no row without a browser */
+		GtkWidget *combo = gtk_combo_box_text_new();
+		for (GList *l = all; l; l = l->next)
+			if (g_app_info_get_id(l->data))
+				gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), g_app_info_get_id(l->data), g_app_info_get_name(l->data));
+		if (now)
+			gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), g_app_info_get_id(now));
+		gtk_widget_set_size_request(combo, 240, -1);
+		g_signal_connect(combo, "changed", G_CALLBACK(browser_changed), NULL);
+		row(page, "Default browser", combo);
+	}
+	if (now)
+		g_object_unref(now);
+	g_list_free_full(all, g_object_unref);
+}
+
+/* The lines of text with the line id added, or taken out when it is there. Free the result. */
+static char *list_toggle(const char *text, const char *id)
+{
+	char **lines = g_strsplit(text, "\n", -1);
+	GString *out = g_string_new(NULL);
+	bool had = false;
+	for (char **l = lines; *l; l++) {
+		if (!strcmp(*l, id))
+			had = true;
+		else if ((*l)[0])
+			g_string_append_printf(out, "%s\n", *l);
+	}
+	if (!had)
+		g_string_append_printf(out, "%s\n", id);
+	g_strfreev(lines);
+	return g_string_free(out, FALSE);
+}
+
+static bool list_has(const char *text, const char *id)
+{
+	char *hay = g_strconcat("\n", text, "\n", NULL), *needle = g_strconcat("\n", id, "\n", NULL);
+	bool has = strstr(hay, needle) != NULL;
+	g_free(hay);
+	g_free(needle);
+	return has;
+}
+
+/* The file "startup" as it is, "" without one. Free the result. */
+static char *startup_list(void)
+{
+	char *path = conf_path("startup"), *text = NULL;
+	g_file_get_contents(path, &text, NULL, NULL);
+	g_free(path);
+	return text ? text : g_strdup("");
+}
+
+/* "None", the one application's name, or "3 applications". */
+static void startup_label(GtkWidget *button)
+{
+	char *text = startup_list(), **lines = g_strsplit(g_strchomp(text), "\n", -1);
+	guint n = text[0] ? g_strv_length(lines) : 0;
+	char *label = n == 0 ? g_strdup("None") : g_strdup_printf("%u applications", n);
+	if (n == 1) {
+		GList *all = g_app_info_get_all();
+		for (GList *l = all; l; l = l->next)
+			if (!g_strcmp0(g_app_info_get_id(l->data), lines[0])) {
+				g_free(label);
+				label = g_strdup(g_app_info_get_name(l->data));
+				break;
+			}
+		g_list_free_full(all, g_object_unref);
+	}
+	gtk_button_set_label(GTK_BUTTON(button), label);
+	g_free(label);
+	g_strfreev(lines);
+	g_free(text);
+}
+
+static void startup_toggled(GtkCheckMenuItem *item, gpointer button)
+{
+	char *text = startup_list(), *next = list_toggle(text, g_object_get_data(G_OBJECT(item), "id"));
+	set_value("startup", g_strchomp(next), ""); /* no application: no file */
+	g_free(text);
+	g_free(next);
+	startup_label(button);
+}
+
+static int by_app_name(gconstpointer a, gconstpointer b)
+{
+	return g_utf8_collate(g_app_info_get_name((GAppInfo *)a), g_app_info_get_name((GAppInfo *)b));
+}
+
+/* A button that opens the list of applications, each with a tick. */
+static void add_startup(GtkWidget *page)
+{
+	GtkWidget *button = gtk_menu_button_new(), *menu = gtk_menu_new();
+	GList *all = g_list_sort(g_app_info_get_all(), by_app_name);
+	char *text = startup_list();
+	for (GList *l = all; l; l = l->next) {
+		const char *id = g_app_info_get_id(l->data);
+		if (!id || !g_app_info_should_show(l->data))
+			continue;
+		GtkWidget *item = gtk_check_menu_item_new_with_label(g_app_info_get_name(l->data));
+		gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), list_has(text, id));
+		g_object_set_data_full(G_OBJECT(item), "id", g_strdup(id), g_free);
+		g_signal_connect(item, "toggled", G_CALLBACK(startup_toggled), button);
+		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+	}
+	gtk_widget_show_all(menu);
+	gtk_menu_button_set_popup(GTK_MENU_BUTTON(button), menu);
+	gtk_widget_set_size_request(button, 240, -1);
+	startup_label(button);
+	row(page, "Open at login", button);
+	g_list_free_full(all, g_object_unref);
+	g_free(text);
+}
+
+/* An entry's command without its field codes ("micro %F"), in foot: GIO knows no terminal
+ * of ours for an entry with Terminal=true. Free the result. */
+static char *terminal_command(const char *exec)
+{
+	GString *out = g_string_new("foot ");
+	for (const char *c = exec; *c; c++) {
+		if (*c == '%' && c[1])
+			c++;
+		else
+			g_string_append_c(out, *c);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* "vola-settings --startup": every application of the file is opened; no window of ours. */
+static int startup_run(void)
+{
+	char *text = startup_list();
+	GList *all = g_app_info_get_all();
+	for (GList *l = all; l; l = l->next) {
+		if (!g_app_info_get_id(l->data) || !list_has(text, g_app_info_get_id(l->data)))
+			continue;
+		if (G_IS_DESKTOP_APP_INFO(l->data) && g_desktop_app_info_get_boolean(l->data, "Terminal") && g_app_info_get_commandline(l->data)) {
+			char *command = terminal_command(g_app_info_get_commandline(l->data));
+			g_spawn_command_line_async(command, NULL);
+			g_free(command);
+		} else {
+			g_app_info_launch(l->data, NULL, NULL, NULL);
+		}
+	}
+	g_list_free_full(all, g_object_unref);
+	g_free(text);
+	return 0;
+}
+
 /* What a page has besides the settings in opts[]. */
 static void add_extras(GtkWidget *page, const char *name)
 {
+	if (!strcmp(name, DESK)) {
+		add_browser(page);
+		add_startup(page);
+	}
 	if (!strcmp(name, BAR) && g_file_test(ZONES "/Europe", G_FILE_TEST_IS_DIR)) /* the package tzdata */
 		add_zone(page);
 	if (!strcmp(name, LOCK) && g_file_test("/usr/local/sbin/autologin", G_FILE_TEST_EXISTS)) {
@@ -910,6 +1110,7 @@ static void add_extras(GtkWidget *page, const char *name)
 		add_about(page, "Desktop", output_of("echo \"Vola $(cat /etc/vola-release 2>/dev/null)\""));
 		add_about(page, "System", output_of(". /etc/os-release && echo \"$PRETTY_NAME\""));
 		add_about(page, "Kernel", output_of("uname -r"));
+		add_about(page, "Processor", output_of("awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo"));
 		add_about(page, "Memory", output_of("awk '/^MemTotal/ { printf \"%.1f GB\\n\", $2 / 1048576 }' /proc/meminfo"));
 		add_about(page, "Disk, free", output_of("df -h / | awk 'NR == 2 { print $4 \" of \" $2 }'"));
 		add_button(page, "Updates", "Look for updates…", "vola-update");
@@ -977,6 +1178,19 @@ static int self_test(void)
 	flag_set(dark, false);
 	flag_set(tap, true);
 	g_assert_true(!flag_get(dark) && flag_get(tap));
+	v = list_toggle("a.desktop\nb.desktop\n", "c.desktop");
+	g_assert_cmpstr(v, ==, "a.desktop\nb.desktop\nc.desktop\n");
+	g_assert_true(list_has(v, "b.desktop") && !list_has(v, "b"));
+	g_free(v);
+	v = list_toggle("a.desktop\nb.desktop\n", "a.desktop");
+	g_assert_cmpstr(v, ==, "b.desktop\n");
+	g_free(v);
+	v = terminal_command("micro %F");
+	g_assert_cmpstr(v, ==, "foot micro ");
+	g_free(v);
+	v = list_toggle("", "a.desktop");
+	g_assert_cmpstr(v, ==, "a.desktop\n");
+	g_free(v);
 	bool muted = false;
 	g_assert_cmpint(parse_volume("Volume: 0.40", &muted), ==, 40);
 	g_assert_false(muted);
@@ -998,6 +1212,8 @@ int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "--test"))
 		return self_test();
+	if (argc > 1 && !strcmp(argv[1], "--startup"))
+		return startup_run();
 	gtk_init(&argc, &argv);
 
 	GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL), *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);

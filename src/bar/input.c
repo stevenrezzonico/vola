@@ -12,6 +12,8 @@ static void click_bar(uint32_t button)
 		struct seg *s = &segs[i];
 		if (s->group != g)
 			continue;
+		if (!s->control)
+			cc_hide(); /* one thing hangs from the bar at a time */
 		if (s->title >= 0 && button == BTN_LEFT)
 			menu_title(s->title);
 		else if (s->volume && button == BTN_LEFT && vol.surface)
@@ -20,6 +22,8 @@ static void click_bar(uint32_t button)
 			vol_show(VOL_LONG);
 		else if (s->volume && button == BTN_RIGHT)
 			pick_open("sound-menu");
+		else if (s->control && button == BTN_LEFT)
+			cc_toggle();
 		else if (s->clock && button == BTN_LEFT && cal.surface)
 			cal_hide();
 		else if (s->clock && button == BTN_LEFT)
@@ -90,6 +94,8 @@ static void pointer_moved(void)
 	}
 	if (vol.drag && pointer_surface == vol.surface)
 		vol_drag(pointer_x);
+	if (cc.drag != CC_NONE && pointer_surface == cc.surface)
+		cc_drag(pointer_x);
 	if (dock.press >= 0 && pointer_surface == dock.surface)
 		dock_drag(pointer_x);
 	if (desk.press >= 0 && desk.out && pointer_surface == desk.out->bg &&
@@ -128,8 +134,10 @@ static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time, wl_f
 static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time,
 		uint32_t button, uint32_t state)
 {
-	if (state != WL_POINTER_BUTTON_STATE_PRESSED)
+	if (state != WL_POINTER_BUTTON_STATE_PRESSED) {
 		vol.drag = false;
+		cc.drag = CC_NONE;
+	}
 	if (state != WL_POINTER_BUTTON_STATE_PRESSED && button == BTN_LEFT) {
 		desk.press = -1;
 		band_end();
@@ -155,6 +163,9 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, ui
 			vol.drag = true;
 			vol_drag(pointer_x);
 		}
+	} else if (pointer_surface == cc.surface && cc.surface) {
+		if (button == BTN_LEFT)
+			cc_click(pointer_x, pointer_y);
 	} else if (pointer_surface == cal.surface && cal.surface)
 		cal_click(pointer_x, pointer_y);
 	else if (pointer_surface == find.surface && find.surface) {

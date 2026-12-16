@@ -108,6 +108,34 @@ touchpad_natural=yes
 # "Do not disturb": mako keeps notifications out of sight, except critical ones.
 mako_hide=0
 [ ! -f "$_conf/dnd" ] || mako_hide=1
+# "Notifications stay for": milliseconds, 0 until closed.
+mako_timeout=5000
+case $(cat "$_conf/notifytime" 2>/dev/null) in 3) mako_timeout=3000 ;; 10) mako_timeout=10000 ;; 0) mako_timeout=0 ;; esac
+
+# Mouse and keyboard: the left-handed mouse, the touchpad that rests while keys are typed,
+# what Caps Lock does (options of xkb) and when and how fast a held key repeats.
+left_handed=no
+[ ! -f "$_conf/lefthanded" ] || left_handed=yes
+touchpad_typing=yes
+[ "$(cat "$_conf/typing" 2>/dev/null)" != no ] || touchpad_typing=no
+kb_options=none
+case $(cat "$_conf/capslock" 2>/dev/null) in ctrl) kb_options=ctrl:nocaps ;; escape) kb_options=caps:escape ;; esac
+repeat_delay=600
+case $(cat "$_conf/repeatdelay" 2>/dev/null) in 250) repeat_delay=250 ;; 400) repeat_delay=400 ;; 900) repeat_delay=900 ;; esac
+repeat_rate=25
+case $(cat "$_conf/repeatrate" 2>/dev/null) in 15) repeat_rate=15 ;; 40) repeat_rate=40 ;; 60) repeat_rate=60 ;; esac
+
+# Hot corners: the command of each corner of the screen, "none" without one. The values go
+# through sed (theme/render.sh): its "&" and backslash are written with a backslash.
+_corner() {
+	case $(cat "$_conf/$1" 2>/dev/null) in
+	apps) echo vola-apps ;;
+	search) echo "vola-bar --show search" ;;
+	lock) printf '%s\n' 'swaylock -f \&\& wlopm --off \\* \&\& sleep 1 \&\& wlopm --on \\*' ;;
+	*) echo none ;;
+	esac
+}
+corner_tl=$(_corner cornertl) corner_tr=$(_corner cornertr) corner_bl=$(_corner cornerbl) corner_br=$(_corner cornerbr)
 font_icons="Symbols Nerd Font"   # bar icons only
 
 radius=8   # corner radius: title bars, launcher, notifications
@@ -142,5 +170,6 @@ shadows=yes
 # Every name a template may use as @name@.
 tokens="bg surface border text muted accent ok warn critical on_accent gtk_dark term_bg dock_size dock_hide pointer_speed
 	font_ui font_ui_size font_mono font_mono_size font_icons icon_theme radius pad
-	clock_time clock_date touchpad_tap touchpad_natural shadows battery_percent mako_hide
+	clock_time clock_date touchpad_tap touchpad_natural shadows battery_percent mako_hide mako_timeout
+	left_handed touchpad_typing kb_options repeat_delay repeat_rate corner_tl corner_tr corner_bl corner_br
 	dim magenta cyan br_red br_green br_yellow br_blue br_magenta br_cyan"

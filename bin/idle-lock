@@ -2,16 +2,21 @@
 # Lock when idle, screen off a little later, back on at activity. Becomes swayidle:
 # no extra process. Both times are settings (src/vola-settings.c), in seconds:
 # "Lock after", and "Screen off" counted from the lock (30 unless set; "never" keeps it on).
+# "Sleep" is a third time, counted from the last use: 900, 1800 or 3600; without it the
+# computer stays awake.
 # /etc/zzz.d/suspend sends SIGUSR1 to swayidle, which fires both timeouts at once.
 conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola
 t=$(cat "$conf/lock" 2>/dev/null)
 case $t in '' | *[!0-9]*) t=300 ;; esac
 [ "$t" -ge 60 ] && [ "$t" -le 3600 ] || t=300
 off=$(cat "$conf/screenoff" 2>/dev/null)
+# That signal comes while zzz runs: then its timeout must not ask for sleep once more.
+set -- timeout "$t" 'swaylock -f'
+case $(cat "$conf/sleep" 2>/dev/null) in
+900 | 1800 | 3600) set -- "$@" timeout "$(cat "$conf/sleep")" 'pidof zzz >/dev/null || doas zzz' ;;
+esac
 case $off in
-never) exec swayidle -w timeout "$t" 'swaylock -f' ;;
+never) exec swayidle -w "$@" ;;
 '' | *[!0-9]*) off=30 ;;
 esac
-exec swayidle -w \
-	timeout "$t" 'swaylock -f' \
-	timeout $((t + off)) 'wlopm --off "*"' resume 'wlopm --on "*"'
+exec swayidle -w "$@" timeout $((t + off)) 'wlopm --off "*"' resume 'wlopm --on "*"'

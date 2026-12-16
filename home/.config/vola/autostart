@@ -31,5 +31,8 @@ night-light &
 
 battery-watch /sys/class/power_supply/@battery@ &
 
+# "Open at login" in Settings: the applications of the file, when there is one.
+[ ! -s "$HOME/.config/vola/startup" ] || vola-settings --startup &
+
 # One look for a newer Vola, then it ends (bin/vola-update; a setting turns it off).
 vola-update login &

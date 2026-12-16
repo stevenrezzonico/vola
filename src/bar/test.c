@@ -125,6 +125,29 @@ static void self_test(void)
 	assert(cal_month(&day, 14, false, &first, &before) == 29 && first.tm_year == 128 && first.tm_mon == 1);
 	assert(cal_month(&day, -12, false, &first, &before) == 31 && first.tm_year == 125 && first.tm_mon == 11);
 
+	{ /* the control centre: six tiles, then the sliders that are there */
+		bool icon;
+		volume = 50, cc.bright = -1;
+		assert(cc_slider_y(CC_DISPLAY) == -1 && cc_slider_y(CC_SOUND) == CC_PAD + 3 * (CC_TILE_H + CC_GAP));
+		assert(cc_height() == cc_slider_y(CC_SOUND) + CC_SLIDE_H + CC_PAD);
+		assert(cc_hit(CC_PAD + 20, CC_PAD + 20, &icon) == CC_WIFI && icon);
+		assert(cc_hit(CC_PAD + CC_TILE_W - 5, CC_PAD + 20, &icon) == CC_WIFI && !icon);
+		assert(cc_hit(CC_PAD + CC_TILE_W + 3, CC_PAD + 20, &icon) == CC_NONE); /* between two tiles */
+		assert(cc_hit(CC_W - CC_PAD - 5, CC_PAD + 2 * (CC_TILE_H + CC_GAP) + 5, &icon) == CC_SETTINGS);
+		assert(cc_hit(CC_X0, cc_slider_y(CC_SOUND) + 30, &icon) == CC_SOUND && !icon);
+		assert(cc_hit(CC_PAD + 20, cc_slider_y(CC_SOUND) + 30, &icon) == CC_SOUND && icon);
+		cc.bright = 40;
+		assert(cc_slider_y(CC_DISPLAY) < cc_slider_y(CC_SOUND) && cc_hit(CC_X0, cc_slider_y(CC_DISPLAY) + 30, &icon) == CC_DISPLAY);
+		cc.drag = CC_DISPLAY;
+		cc_drag(0); /* the far left: dim, not black */
+		assert(cc.bright == 1 && cc.bright_want == 1);
+		cc.drag = CC_SOUND;
+		cc_drag(CC_X1);
+		assert(volume == 100 && vol_want == 100);
+		volume = -1, vol_want = -1, cc.bright = cc.bright_want = -1, cc.drag = CC_NONE, dirty = true;
+		assert(cc_height() == 2 * CC_PAD + 3 * CC_TILE_H + 2 * CC_GAP);
+	}
+
 	pixman_color_t c = colour("0A84FF"), half = alpha(c, 50);
 	assert(c.red == 0x0a0a && c.green == 0x8484 && c.blue == 0xffff);
 	assert(half.alpha == 0x7fff && half.blue == 0x7fff);

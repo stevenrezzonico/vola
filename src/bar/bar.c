@@ -52,6 +52,8 @@ static int build(void)
 		add(charging ? I_CHARGING : battery_icons[battery / 10], 1, &cfg.text, GAP);
 	}
 	group++;
+	add(I_CONTROL, 1, &cfg.text, GAP)->control = true;
+	group++;
 	time_t now = time(NULL);
 	struct tm *tm = localtime(&now);
 	char date[40], clock[40];
@@ -71,7 +73,7 @@ static struct fcft_font *font_of(const struct seg *s)
 
 static bool seg_acts(const struct seg *s)
 {
-	return s->cmd || s->volume || s->clock || s->title >= 0;
+	return s->cmd || s->volume || s->clock || s->control || s->title >= 0;
 }
 
 /* The item with an action at this x (buffer pixels), as its group number; -1 for none. */

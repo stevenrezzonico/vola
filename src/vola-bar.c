@@ -85,6 +85,12 @@ enum {
 #define I_VOLUME "\U000F057E"
 #define I_MUTED "\U000F0581"
 #define I_CHARGING "\U000F0084"
+#define I_CONTROL "\U000F062E" /* the control centre: sliders */
+#define I_DARK "\U000F0594"
+#define I_QUIET "\U000F009B"
+#define I_NIGHT "\U000F059B"
+#define I_SETTINGS "\U000F0493"
+#define I_BRIGHT "\U000F00E0"
 
 /* Wi-Fi signal in four steps; battery charge in steps of ten, 0 to 100. */
 static const char *const wifi_icons[] = {"\U000F091F", "\U000F0922", "\U000F0925", "\U000F0928"};
@@ -143,7 +149,7 @@ struct seg {
 	int gap;
 	int group;
 	const char *cmd;
-	bool volume, clock;
+	bool volume, clock, control;
 	int title; /* the menu this opens: 0 Vola, 1 the application, 2 and up its menus; -1 none */
 	int x0, x1;
 };
@@ -298,6 +304,7 @@ static void die(const char *what)
 #include "bar/appmenu.c"
 #include "bar/menus.c"
 #include "bar/panels.c"
+#include "bar/control.c"
 #include "bar/desktop.c"
 #include "bar/search.c"
 #include "bar/input.c"
@@ -308,7 +315,7 @@ static void die(const char *what)
 
 /* The other programs of Vola talk to the bar through a socket in the session's own
  * directory: "vola-bar --show WORD" sends one word, the bar that runs shows that. Words:
- * "search" and the names in pick_scripts[]. Returns the bar's end of it; -1 when another bar runs. */
+ * "search", "control" and the names in pick_scripts[]. Returns the bar's end of it; -1 when another bar runs. */
 static int door(const char *dir, const char *word)
 {
 	struct sockaddr_un at = {.sun_family = AF_UNIX};
@@ -413,6 +420,7 @@ int main(int argc, char **argv)
 	for (;;) {
 		while (wl_display_prepare_read(display) != 0)
 			wl_display_dispatch_pending(display);
+		draw_cc();
 		draw_bar();
 		draw_dock();
 		draw_menu();
@@ -436,6 +444,10 @@ int main(int argc, char **argv)
 			int left = cal.until > now ? (int)(cal.until - now) + 1 : 1;
 			wait = wait < 0 || left < wait ? left : wait;
 		}
+		if (cc.surface && cc.drag == CC_NONE && pointer_surface != cc.surface && wait != 12) {
+			int left = cc.until > now ? (int)(cc.until - now) + 1 : 1;
+			wait = wait < 0 || left < wait ? left : wait;
+		}
 		if (dnd.fd >= 0) /* a drop that never comes is given up */
 			wait = wait < 0 || wait > 500 ? 500 : wait;
 		fds[6].fd = desk.list_fd;
@@ -452,6 +464,7 @@ int main(int argc, char **argv)
 		dock_slide();
 		vol_tick();
 		cal_tick();
+		cc_tick();
 		if (fds[0].revents & POLLIN) {
 			if (wl_display_read_events(display) < 0)
 				break;
@@ -463,6 +476,7 @@ int main(int argc, char **argv)
 		if (wl_display_dispatch_pending(display) < 0)
 			break;
 		vol_apply();
+		cc_apply();
 		char scratch[4096];
 		if (fds[1].revents & POLLIN) {
 			if (read(timer_fd, scratch, 8) < 0 && errno != ECANCELED && errno != EAGAIN)
@@ -478,6 +492,8 @@ int main(int argc, char **argv)
 				if (info.ssi_signo == SIGUSR2) {
 					update_battery();
 					update_network();
+					if (cc.surface)
+						cc_bluetooth();
 				}
 			}
 		}
@@ -513,8 +529,12 @@ int main(int argc, char **argv)
 		if (fds[9].revents & POLLIN) {
 			ssize_t n = recv(door_fd, scratch, 63, 0);
 			scratch[n > 0 ? n : 0] = 0;
+			if (strcmp(scratch, "control"))
+				cc_hide();
 			if (!strcmp(scratch, "search"))
 				find_show();
+			else if (!strcmp(scratch, "control"))
+				cc_toggle();
 			else
 				pick_open(scratch);
 		}

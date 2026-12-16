@@ -12,7 +12,8 @@ margin=10
 width=340
 format=<b>%s</b>\n%b
 icons=0
-default-timeout=5000
+# "Notifications stay for" in Settings; 0: until closed.
+default-timeout=@mako_timeout@
 # 1 while "Do not disturb" is on in Settings.
 invisible=@mako_hide@
 

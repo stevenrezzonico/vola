@@ -1,13 +1,18 @@
 #!/bin/sh
 # A picture of the screen, or of a part of it that is dragged out with "screenshot region":
-# into ~/Pictures and onto the clipboard, with a notification. Print and Super+Shift+3
+# into ~/Pictures (or the folder chosen in Settings) and onto the clipboard, with a notification. Print and Super+Shift+3
 # take the screen, Shift+Print and Super+Shift+4 a region (home/.config/vola/wm.conf).
 # "screenshot menu" asks which, with three pictures: it is the program "Screenshot" of the
 # launcher and the grid.
 # wl-copy keeps a small process until something else is copied: the clipboard of Wayland
 # lives in the program that filled it.
 set -eu
-dir=$HOME/Pictures
+# "Screenshots go to" in Settings.
+case $(cat "${XDG_CONFIG_HOME:-$HOME/.config}/vola/shotdir" 2>/dev/null) in
+screenshots) dir=$HOME/Pictures/Screenshots ;;
+desktop) dir=$HOME/Desktop ;;
+*) dir=$HOME/Pictures ;;
+esac
 mkdir -p "$dir"
 mode=${1:-}
 if [ "$mode" = menu ]; then
@@ -29,4 +34,4 @@ else
 	grim "$file"
 fi
 wl-copy -t image/png <"$file"
-notify-send -i "$file" "Screenshot" "${file##*/} is in Pictures and on the clipboard."
+notify-send -i "$file" "Screenshot" "${file##*/} is in ${dir##*/} and on the clipboard."

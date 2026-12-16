@@ -7,10 +7,12 @@ conf=${XDG_CONFIG_HOME:-$HOME/.config}/vola
 src=$(cat "$conf/source") || { notify-send "Theme" "Run user.sh once first."; exit 1; }
 
 # "theme-toggle apply" switches nothing: it puts changed settings into effect.
+# "theme-toggle notify" is that for "Do not disturb" alone, which only mako reads: the bar,
+# whose control centre switched it, is not started again.
 case ${1:-mode} in
 mode) file=mode other=dark ;;
-apply) file= ;;
-*) echo "usage: theme-toggle [apply]" >&2; exit 2 ;;
+apply | notify) file= ;;
+*) echo "usage: theme-toggle [apply|notify]" >&2; exit 2 ;;
 esac
 # The file holds the non-default value, or does not exist. An older install may hold what
 # is the default now (light, bottom): that counts as the default.
@@ -26,7 +28,9 @@ pkill -HUP -x vola-wm || true # reads wm.conf again
 # kept pictures then. That is the slow part of a switch.
 # Always: the bar also reads files of Settings that are in no rendered file (the background).
 # The session starts a bar that was ended again (autostart); a second one ends at once.
-pkill -x vola-bar || true
-(sleep 0.5; vola-bar >/dev/null 2>&1) &
+if [ "${1:-}" != notify ]; then
+	pkill -x vola-bar || true
+	(sleep 0.5; vola-bar >/dev/null 2>&1) &
+fi
 # pidof, not "pgrep -x": busybox compares that with argv[0], and D-Bus starts /usr/bin/mako.
 ! has .config/mako/config || ! pidof mako >/dev/null || makoctl reload

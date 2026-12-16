@@ -210,6 +210,11 @@ inputs. `bin/wifi-menu`, `bin/bt-menu` and `bin/sound-menu` give the lines and d
 opens the same lists with `vola-bar --show wifi-menu` and so on. A new network's password is asked in a small
 window.
 
+The switches icon beside the clock opens the control centre: Wi-Fi, Bluetooth, Dark Mode, Do Not Disturb,
+Night Light and Settings as tiles, then the screen's brightness (on a machine with a backlight) and the volume
+as sliders. A click on a tile's round icon switches it; on the words Wi-Fi or Bluetooth it opens that list.
+`vola-bar --show control` opens it from a key.
+
 A menu opens where the pointer is. A click anywhere outside a menu closes it. The Wi-Fi icon shows the signal
 in four steps, the battery icon the charge in ten, and the Bluetooth icon is bright while a device is
 connected. The part under the pointer is highlighted. A click on the date and time opens a calendar of
@@ -237,20 +242,30 @@ in `~/.config/vola`:
 | 12-hour clock, Date, Date separator | on or off; none, `Thu 31 Dec`, `Thu Dec 31`, `31/12/2026`, `12/31/2026`, `2026-12-31`; for the dates made of numbers a slash, dot, dash or space |
 | Time zone | as the system, or a region and a city. The bar follows at once, other programs at the next login (`~/.config/vola/timezone`, exported as `TZ`) |
 | Lock after, Screen off | 1 minute to 1 hour; 30 seconds to 15 minutes after the lock, or never |
+| Sleep | never, or after 15 minutes, 30 minutes or 1 hour without use |
 | Lock screen, Picture | plain colour (light or dark with the mode), or a picture behind the password ring: one of Vola's five, a PNG or JPEG from `~/Pictures/Wallpapers`, or one from anywhere through "Choose a file…" |
 | Battery percentage in the bar | on: the charge as a number beside the battery; off: the battery alone |
 | Do not disturb | notifications off (critical ones, such as low battery, still show) |
+| Notifications stay for | 3, 5 or 10 seconds, or until closed |
+| Default browser | the browser that opens links, of those installed (`~/.config/mimeapps.list`) |
+| Open at login | a list of the applications, each with a tick: the ticked ones open at every login (`~/.config/vola/startup`) |
+| Screenshots go to | `~/Pictures`, `~/Pictures/Screenshots` or `~/Desktop` |
+| Corner, top left and the three others | hot corners: nothing, the application grid, the search field or the lock screen when the pointer reaches that corner of a screen |
 | Pointer speed | five steps |
 | Tap to click, Natural scrolling | each on or off |
+| Left-handed mouse, Touchpad off while typing | each on or off |
 | Keyboard layout | as installed, or one of 14 layouts |
+| Caps Lock key | Caps Lock, Ctrl or Escape |
+| A held key repeats after, A held key repeats | four waits (250 to 900 milliseconds); four speeds (15 to 60 times a second) |
 | Brightness | a slider, where the machine has a backlight |
 | Volume, Mute | a slider and a switch for the default output |
 | Log in automatically | no password question on tty1 at the start. Only the first login after a start is automatic: after Log Out the password question comes. The switch opens a window that asks for your password. In a terminal: `doas autologin on` or `off`. Anyone who can switch the computer on then gets your session; the lock after idle time and tty2 still ask |
 | Night light | off, from 20:00 to 7:00, or always: warmer colours (`wlsunset`, one small process while it is on) |
+| Night light warmth | mild, medium or warm (5000, 4000 or 3000 kelvin) |
 | Resolution, Scale | of each display: the sizes it lists; 100, 125, 150 or 200 %. Kept in `~/.config/vola/outputs` and set again at login |
 | On or off, Position | with two or more displays: each one on or off, and right of, left of, above or below the first |
 | Sound devices, Wi-Fi, Bluetooth | buttons that open those menus |
-| About | the installed release of Vola, system, kernel, memory, free disk |
+| About | the installed release of Vola, system, kernel, processor, memory, free disk |
 | Updates, Look for updates at login | a button that looks for a newer release now; the switch for the look at each login (see "Update") |
 | Alpine's packages | a button that upgrades the system's packages in a terminal (`doas apk upgrade -U`) |
 
